@@ -1156,13 +1156,26 @@ class Camera
                 pendingFrameCallbacks.decrementAndGet();
                 return; // Dart side is behind; drop this frame.
             }
-            // BinaryCodec dispatch copies the buffer synchronously, so
-            // the slot is free again as soon as send() returns.
-            try {
-                frameBytesChannel.send(frame);
-            } catch (Throwable t) {
-                pendingFrameCallbacks.decrementAndGet();
-            }
+            // Three requirements the engine imposes on channel sends:
+            //   1. main thread (dispatchPlatformMessage is @UiThread),
+            //   2. a DIRECT ByteBuffer (native reads it via
+            //      GetDirectBufferAddress — heap buffers give NULL),
+            //   3. buffer.position() == payload length — the engine
+            //      copies position() bytes from the buffer base, so a
+            //      freshly-written (unflipped) buffer is correct.
+            // Snapshot the slot view into a direct buffer on the IO
+            // thread (1 memcpy, frees the slot instantly), then the
+            // engine's dispatch memcpy is the second copy.
+            final java.nio.ByteBuffer copy =
+                    java.nio.ByteBuffer.allocateDirect(frame.remaining());
+            copy.put(frame); // leaves position() == payload length
+            mainHandler.post(() -> {
+                try {
+                    frameBytesChannel.send(copy);
+                } catch (Throwable t) {
+                    pendingFrameCallbacks.decrementAndGet();
+                }
+            });
         });
     }
 
