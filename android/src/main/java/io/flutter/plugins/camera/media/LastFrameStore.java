@@ -58,16 +58,26 @@ public final class LastFrameStore {
     // Latest frame published for cross-thread reads
     private volatile Nv21Frame last;
 
-    // ---- Speculative JPEG: encode each accepted frame in the
-    // background so capturePreviewFrameJpeg(rotation=0, quality=90)
-    // becomes a file write instead of an encode (~6ms -> <1ms).
+    // ---- Speculative JPEG (software ZSL): when enabled, encode each
+    // accepted frame in the background at the predicted takePicture
+    // params so a matching shot becomes a file write (~6ms -> ~1ms).
     private static final class SpecJpeg {
         final byte[] jpeg;
         /** Frame identity: busSeq for bus frames, tsNs for heap frames. */
         final long frameId;
-        SpecJpeg(byte[] jpeg, long frameId) { this.jpeg = jpeg; this.frameId = frameId; }
+        /** Pixel-rotation applied before encode, normalized 0-359. */
+        final int rotation;
+        final int quality;
+        SpecJpeg(byte[] jpeg, long frameId, int rotation, int quality) {
+            this.jpeg = jpeg; this.frameId = frameId;
+            this.rotation = rotation; this.quality = quality;
+        }
     }
-    private static final int SPEC_QUALITY = 90;
+    /** Fallback encode params when Camera hasn't supplied predicted
+     * takePicture params — matches capturePreviewFrameJpeg defaults. */
+    private static final int SPEC_DEFAULT_QUALITY = 90;
+    private static final int SPEC_DEFAULT_ROTATION = 0;
+
     private final ExecutorService jpegExec = Executors.newSingleThreadExecutor(r -> {
         Thread t = new Thread(r, "last-frame-jpeg");
         t.setDaemon(true);
@@ -75,12 +85,35 @@ public final class LastFrameStore {
     });
     private final AtomicBoolean jpegTaskPending = new AtomicBoolean();
     private volatile SpecJpeg specJpeg;
+    /** ZSL gate — speculation only runs while software ZSL is enabled. */
+    private volatile boolean zslEnabled;
+    /** Predicted takePicture params (rotation, quality) — set by Camera
+     * so speculation matches the real shot's parameters. */
+    private volatile java.util.function.IntSupplier specRotation =
+            () -> SPEC_DEFAULT_ROTATION;
+    private volatile java.util.function.IntSupplier specQuality =
+            () -> SPEC_DEFAULT_QUALITY;
+
+    public void setZslEnabled(boolean enabled) {
+        zslEnabled = enabled;
+        if (!enabled) specJpeg = null;
+    }
+
+    /** Suppliers consulted at encode time for the params a real shot
+     * will request (mirrors takePicture's JPEG_ORIENTATION/quality). */
+    public void setSpecParams(
+            java.util.function.IntSupplier rotation,
+            java.util.function.IntSupplier quality) {
+        specRotation = rotation;
+        specQuality = quality;
+    }
 
     private static long frameIdOf(Nv21Frame f) {
         return f.busSeq > 0 ? f.busSeq : f.tsNs;
     }
 
     private void maybeSpeculateJpeg() {
+        if (!zslEnabled) return;
         if (!jpegTaskPending.compareAndSet(false, true)) return;
         try {
             jpegExec.execute(() -> {
@@ -94,15 +127,27 @@ public final class LastFrameStore {
                         nv21 = bus.copyOut(f.busSeq);
                         if (nv21 == null) return;
                     }
+                    final int rot =
+                            ((specRotation.getAsInt() % 360) + 360) % 360;
+                    final int q = specQuality.getAsInt();
+                    byte[] toCompress = nv21;
+                    int cw = f.width, ch = f.height;
+                    if (rot != 0) {
+                        int rw = (rot % 180 == 0) ? f.width : f.height;
+                        int rh = (rot % 180 == 0) ? f.height : f.width;
+                        byte[] rotated = new byte[nv21Size(rw, rh)];
+                        ws.rotateNv21(nv21, f.width, f.height, rot, rotated);
+                        toCompress = rotated;
+                        cw = rw; ch = rh;
+                    }
                     final ByteArrayOutputStream bos =
-                            new ByteArrayOutputStream(nv21.length / 4);
+                            new ByteArrayOutputStream(toCompress.length / 4);
                     final YuvImage yuv = new YuvImage(
-                            nv21, ImageFormat.NV21, f.width, f.height, null);
+                            toCompress, ImageFormat.NV21, cw, ch, null);
                     if (yuv.compressToJpeg(
-                            new Rect(0, 0, f.width, f.height), SPEC_QUALITY,
-                            bos)) {
-                        specJpeg =
-                                new SpecJpeg(bos.toByteArray(), frameIdOf(f));
+                            new Rect(0, 0, cw, ch), q, bos)) {
+                        specJpeg = new SpecJpeg(
+                                bos.toByteArray(), frameIdOf(f), rot, q);
                     }
                 } catch (Throwable t) {
                     Log.w(TAG, "speculative jpeg encode failed", t);
@@ -293,7 +338,7 @@ public final class LastFrameStore {
         final int normRot = ((rotationDegrees % 360) + 360) % 360;
         final SpecJpeg sj = specJpeg;
         if (sj != null && sj.frameId == frameIdOf(f)
-                && normRot == 0 && quality == SPEC_QUALITY) {
+                && normRot == sj.rotation && quality == sj.quality) {
             try (FileOutputStream fos = new FileOutputStream(outputPath)) {
                 fos.write(sj.jpeg);
             }

@@ -315,6 +315,19 @@ class AndroidCamera extends CameraPlatform {
   }
 
   @override
+  Future<bool> isZeroShutterLagSupported(
+    int cameraId, {
+    bool software = false,
+  }) => _hostApi.isZeroShutterLagSupported(cameraId, software);
+
+  @override
+  Future<void> setZeroShutterLagEnabled(
+    int cameraId,
+    bool enabled, {
+    bool software = false,
+  }) => _hostApi.setZeroShutterLagEnabled(cameraId, enabled, software);
+
+  @override
   Future<void> startListenFrames({
     void Function(CameraImageData image)? frameCallback,
   }) async {

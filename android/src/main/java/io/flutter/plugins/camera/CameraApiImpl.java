@@ -220,6 +220,19 @@ final class CameraApiImpl implements Messages.CameraApi {
   }
 
   @Override
+  public Boolean isZeroShutterLagSupported(@NonNull Long cameraId, @NonNull Boolean software) {
+    requireCamera();
+    return camera.isZeroShutterLagSupported(software);
+  }
+
+  @Override
+  public void setZeroShutterLagEnabled(
+      @NonNull Long cameraId, @NonNull Boolean enabled, @NonNull Boolean software) {
+    requireCamera();
+    camera.setZeroShutterLagEnabled(enabled, software);
+  }
+
+  @Override
   public void startListenFrames() {
     requireCamera();
     camera.startListenFrames(frameBytesChannel);

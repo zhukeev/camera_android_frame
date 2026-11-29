@@ -1134,6 +1134,20 @@ public class Messages {
      * clear and fall back to the channel.
      */
     void setFramePostCallback(@NonNull Long address);
+    /**
+     * Whether zero-shutter-lag is available. [software] selects the
+     * preview-frame backend (speculative encode of the freshest
+     * buffered frame); `false` means the HAL/reprocessing backend,
+     * which this plugin does not support.
+     */
+    @NonNull 
+    Boolean isZeroShutterLagSupported(@NonNull Long cameraId, @NonNull Boolean software);
+    /**
+     * Enables software ZSL: gates the speculative JPEG encode and the
+     * takePicture redirect. `software: false` clears the flag and logs
+     * unsupported (no HAL backend).
+     */
+    void setZeroShutterLagEnabled(@NonNull Long cameraId, @NonNull Boolean enabled, @NonNull Boolean software);
     /** Start listening for preview frames */
     void startListenFrames();
     /** Stop listening for preview frames */
@@ -1513,6 +1527,55 @@ public class Messages {
                 Long addressArg = (Long) args.get(0);
                 try {
                   api.setFramePostCallback(addressArg);
+                  wrapped.add(0, null);
+                }
+ catch (Throwable exception) {
+                  wrapped = wrapError(exception);
+                }
+                reply.reply(wrapped);
+              });
+        } else {
+          channel.setMessageHandler(null);
+        }
+      }
+      {
+        BasicMessageChannel<Object> channel =
+            new BasicMessageChannel<>(
+                binaryMessenger, "dev.flutter.pigeon.camera_android_frame.CameraApi.isZeroShutterLagSupported" + messageChannelSuffix, getCodec());
+        if (api != null) {
+          channel.setMessageHandler(
+              (message, reply) -> {
+                ArrayList<Object> wrapped = new ArrayList<>();
+                ArrayList<Object> args = (ArrayList<Object>) message;
+                Long cameraIdArg = (Long) args.get(0);
+                Boolean softwareArg = (Boolean) args.get(1);
+                try {
+                  Boolean output = api.isZeroShutterLagSupported(cameraIdArg, softwareArg);
+                  wrapped.add(0, output);
+                }
+ catch (Throwable exception) {
+                  wrapped = wrapError(exception);
+                }
+                reply.reply(wrapped);
+              });
+        } else {
+          channel.setMessageHandler(null);
+        }
+      }
+      {
+        BasicMessageChannel<Object> channel =
+            new BasicMessageChannel<>(
+                binaryMessenger, "dev.flutter.pigeon.camera_android_frame.CameraApi.setZeroShutterLagEnabled" + messageChannelSuffix, getCodec());
+        if (api != null) {
+          channel.setMessageHandler(
+              (message, reply) -> {
+                ArrayList<Object> wrapped = new ArrayList<>();
+                ArrayList<Object> args = (ArrayList<Object>) message;
+                Long cameraIdArg = (Long) args.get(0);
+                Boolean enabledArg = (Boolean) args.get(1);
+                Boolean softwareArg = (Boolean) args.get(2);
+                try {
+                  api.setZeroShutterLagEnabled(cameraIdArg, enabledArg, softwareArg);
                   wrapped.add(0, null);
                 }
  catch (Throwable exception) {

@@ -161,6 +161,17 @@ abstract class CameraApi {
   /// clear and fall back to the channel.
   void setFramePostCallback(int address);
 
+  /// Whether zero-shutter-lag is available. [software] selects the
+  /// preview-frame backend (speculative encode of the freshest
+  /// buffered frame); `false` means the HAL/reprocessing backend,
+  /// which this plugin does not support.
+  bool isZeroShutterLagSupported(int cameraId, bool software);
+
+  /// Enables software ZSL: gates the speculative JPEG encode and the
+  /// takePicture redirect. `software: false` clears the flag and logs
+  /// unsupported (no HAL backend).
+  void setZeroShutterLagEnabled(int cameraId, bool enabled, bool software);
+
   /// Start listening for preview frames
   void startListenFrames();
 

@@ -663,6 +663,34 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
     }
     print('[shotbench] done');
 
+    // ZSL: takePicture normal pipeline vs software backend
+    // (speculated preview-frame JPEG, preview-res/no flash).
+    try {
+      final supported =
+          await controller!.isZeroShutterLagSupported(software: true);
+      // ZSL redirect requires flash off — the flash sequence needs
+      // precapture, which the fast path bypasses by definition.
+      await controller!.setFlashMode(FlashMode.off);
+      print('[zslbench] softwareSupported=$supported flash=off');
+      for (var i = 0; i < 2; i++) {
+        final sw = Stopwatch()..start();
+        await controller!.takePicture();
+        print('[zslbench] takePicture(normal)=${sw.elapsedMicroseconds}us');
+      }
+      await controller!.setZeroShutterLagEnabled(true, software: true);
+      // let the speculator encode a few frames before timing
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      for (var i = 0; i < 5; i++) {
+        final sw = Stopwatch()..start();
+        await controller!.takePicture();
+        print('[zslbench] takePicture(zsl)=${sw.elapsedMicroseconds}us');
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      await controller!.setZeroShutterLagEnabled(false, software: true);
+    } catch (e) {
+      print('[zslbench] failed: $e');
+    }
+
     // Stream transport benchmark: time-to-first-frame + delivered
     // count over 3s at frameFps=30. Measures what each branch
     // actually changed (EventChannel vs BinaryCodec vs NativeCallable).

@@ -777,6 +777,50 @@ class CameraApi {
     ;
   }
 
+  /// Whether zero-shutter-lag is available. [software] selects the
+  /// preview-frame backend (speculative encode of the freshest
+  /// buffered frame); `false` means the HAL/reprocessing backend,
+  /// which this plugin does not support.
+  Future<bool> isZeroShutterLagSupported(int cameraId, bool software) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.camera_android_frame.CameraApi.isZeroShutterLagSupported$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[cameraId, software]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    final Object? pigeonVar_replyValue = _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: false,
+    )
+    ;
+    return pigeonVar_replyValue! as bool;
+  }
+
+  /// Enables software ZSL: gates the speculative JPEG encode and the
+  /// takePicture redirect. `software: false` clears the flag and logs
+  /// unsupported (no HAL backend).
+  Future<void> setZeroShutterLagEnabled(int cameraId, bool enabled, bool software) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.camera_android_frame.CameraApi.setZeroShutterLagEnabled$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[cameraId, enabled, software]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
   /// Start listening for preview frames
   Future<void> startListenFrames() async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.camera_android_frame.CameraApi.startListenFrames$pigeonVar_messageChannelSuffix';
