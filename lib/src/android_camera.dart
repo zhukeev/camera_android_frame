@@ -237,12 +237,19 @@ class AndroidCamera extends CameraPlatform {
       {void Function(CameraImageData image)? frameCallback}) async {
     await _hostApi.startListenFrames();
     _startFramesStreamListener();
-    _installFramesStreamController().stream.listen(frameCallback);
+    _installFramesStreamController();
+    if (frameCallback != null) {
+      _framesStreamController!.stream.listen(frameCallback);
+    }
   }
 
   @override
-  Future<void> stopListenFrames() {
-    return _hostApi.stopListenFrames();
+  Future<void> stopListenFrames() async {
+    await _hostApi.stopListenFrames();
+    await _platformFramesStreamSubscription?.cancel();
+    _platformFramesStreamSubscription = null;
+    await _framesStreamController?.close();
+    _framesStreamController = null;
   }
 
   // This optimization is unnecessary on Android.
@@ -294,6 +301,14 @@ class AndroidCamera extends CameraPlatform {
     return _frameStreamController!.stream;
   }
 
+  @override
+  Stream<CameraImageData> onStreamedFramesAvailable() {
+    _framesStreamController = _installFramesStreamController(
+      onListen: _onFramesStreamListen,
+    );
+    return _framesStreamController!.stream;
+  }
+
   StreamController<CameraImageData> _installStreamController({
     void Function()? onListen,
   }) {
@@ -321,9 +336,18 @@ class AndroidCamera extends CameraPlatform {
     _startPlatformStream();
   }
 
+  void _onFramesStreamListen() {
+    _startFramesStream();
+  }
+
   Future<void> _startPlatformStream() async {
     await _hostApi.startImageStream();
     _startStreamListener();
+  }
+
+  Future<void> _startFramesStream() async {
+    await _hostApi.startListenFrames();
+    _startFramesStreamListener();
   }
 
   void _startStreamListener() {
@@ -340,8 +364,13 @@ class AndroidCamera extends CameraPlatform {
   void _startFramesStreamListener() {
     const EventChannel framesEventChannel =
         EventChannel('plugins.flutter.io/camera_android/framesStream');
-    _platformImageStreamSubscription =
+    _platformFramesStreamSubscription =
         framesEventChannel.receiveBroadcastStream().listen((dynamic imageData) {
+      try {
+        _hostApi.receivedFrameStreamData();
+      } on PlatformException catch (e) {
+        throw CameraException(e.code, e.message);
+      }
       _framesStreamController!
           .add(cameraImageFromPlatformData(imageData as Map<dynamic, dynamic>));
     });
@@ -358,6 +387,7 @@ class AndroidCamera extends CameraPlatform {
     await _hostApi.stopListenFrames();
     await _platformFramesStreamSubscription?.cancel();
     _platformFramesStreamSubscription = null;
+    await _framesStreamController?.close();
     _framesStreamController = null;
   }
 
@@ -371,7 +401,7 @@ class AndroidCamera extends CameraPlatform {
   void _onFramesStreamPauseResume() {
     throw CameraException(
       'InvalidCall',
-      'Pause and resume are not supported for onStreamedFrameAvailable',
+      'Pause and resume are not supported for onStreamedFramesAvailable',
     );
   }
 

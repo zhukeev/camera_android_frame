@@ -6,6 +6,8 @@ import android.media.Image
 import io.github.crow_misia.libyuv.I420Buffer
 import io.github.crow_misia.libyuv.Nv21Buffer
 import io.github.crow_misia.libyuv.RotateMode
+import io.github.crow_misia.libyuv.RowStride
+import io.github.crow_misia.libyuv.Yuv
 import java.nio.ByteBuffer
 import kotlin.math.min
 
@@ -43,30 +45,50 @@ fun imageToNv21(image: Image, reuse: ByteArray? = null): Nv21Result {
  * Manual conversion YUV_420_888 -> I420Buffer without extension helpers.
  * Handles arbitrary rowStride / pixelStride and pads tail bytes when needed.
  */
-fun imageToI420(image: Image): I420Buffer {
+fun imageToI420(image: Image): I420Buffer =
+    imageToI420Into(image, I420Buffer.allocate(image.width, image.height))
+
+/**
+ * Same as [imageToI420] but writes into a caller-provided buffer, so the
+ * buffer can be reused across frames (must match image dimensions).
+ */
+fun imageToI420Into(image: Image, dst: I420Buffer): I420Buffer {
     val w = image.width
     val h = image.height
+    require(dst.width == w && dst.height == h) { "dst buffer size mismatch" }
     val y = image.planes[0]
     val u = image.planes[1] // Cb
     val v = image.planes[2] // Cr
 
-    val dst = I420Buffer.allocate(w, h)
-
-    copyPlane(
-        src = y.buffer, srcRowStride = y.rowStride, srcPixelStride = y.pixelStride,
-        dst = dst.planeY.buffer, dstRowStride = dst.planeY.rowStride.value,
-        width = w, height = h, pad = 0
-    )
-    copyPlane(
-        src = u.buffer, srcRowStride = u.rowStride, srcPixelStride = u.pixelStride,
-        dst = dst.planeU.buffer, dstRowStride = dst.planeU.rowStride.value,
-        width = w / 2, height = h / 2, pad = 128
-    )
-    copyPlane(
-        src = v.buffer, srcRowStride = v.rowStride, srcPixelStride = v.pixelStride,
-        dst = dst.planeV.buffer, dstRowStride = dst.planeV.rowStride.value,
-        width = w / 2, height = h / 2, pad = 128
-    )
+    if (u.pixelStride == v.pixelStride) {
+        // Native strided conversion (handles rowStride and pixelStride).
+        Yuv.rotateAndroid420ToI420Rotate(
+            y.buffer, RowStride(y.rowStride), 0,
+            u.buffer, RowStride(u.rowStride), 0,
+            v.buffer, RowStride(v.rowStride), 0,
+            u.pixelStride,
+            dst.planeY.buffer, dst.planeY.rowStride, 0,
+            dst.planeU.buffer, dst.planeU.rowStride, 0,
+            dst.planeV.buffer, dst.planeV.rowStride, 0,
+            w, h, RotateMode.ROTATE_0.degrees
+        )
+    } else {
+        copyPlane(
+            src = y.buffer, srcRowStride = y.rowStride, srcPixelStride = y.pixelStride,
+            dst = dst.planeY.buffer, dstRowStride = dst.planeY.rowStride.value,
+            width = w, height = h, pad = 0
+        )
+        copyPlane(
+            src = u.buffer, srcRowStride = u.rowStride, srcPixelStride = u.pixelStride,
+            dst = dst.planeU.buffer, dstRowStride = dst.planeU.rowStride.value,
+            width = w / 2, height = h / 2, pad = 128
+        )
+        copyPlane(
+            src = v.buffer, srcRowStride = v.rowStride, srcPixelStride = v.pixelStride,
+            dst = dst.planeV.buffer, dstRowStride = dst.planeV.rowStride.value,
+            width = w / 2, height = h / 2, pad = 128
+        )
+    }
 
     // Rewind buffers for downstream consumers
     dst.planeY.buffer.rewind()

@@ -48,7 +48,7 @@ public final class LastFrameStore {
 
     // Throttling: default ~5 fps
     private static final long DEFAULT_MIN_INTERVAL_NS = 200_000_000L;
-    private long lastAcceptTsNs = 0L;
+    private volatile long lastAcceptTsNs = 0L;
 
     private long defaultMinIntervalNs = DEFAULT_MIN_INTERVAL_NS;
 
@@ -56,7 +56,9 @@ public final class LastFrameStore {
         if (fps != null && fps > 0) {
             defaultMinIntervalNs = 1_000_000_000L / fps;
         } else {
-            defaultMinIntervalNs = 0L;
+            // No fps configured -> keep the default throttle instead of
+            // processing (and copying) every single camera frame.
+            defaultMinIntervalNs = DEFAULT_MIN_INTERVAL_NS;
         }
         lastAcceptTsNs = 0L;
     }
@@ -80,6 +82,14 @@ public final class LastFrameStore {
     public void accept(Image image) { accept(image, defaultMinIntervalNs); }
 
     /**
+     * Cheap pre-check so callers can drop an image before queueing heavy work.
+     * accept() re-checks the interval, so a false positive is harmless.
+     */
+    public boolean isFrameDue() {
+        return android.os.SystemClock.elapsedRealtimeNanos() - lastAcceptTsNs >= defaultMinIntervalNs;
+    }
+
+    /**
      * Accept a YUV_420_888 Image and convert to NV21 into ring buffer.
      * Returns true if a frame was accepted and published. Image is ALWAYS closed.
      */
@@ -91,14 +101,17 @@ public final class LastFrameStore {
 
             final int w = image.getWidth();
             final int h = image.getHeight();
-            byte[] buf = ensureRingBuf(w, h);
 
-            // Fast path: YUV_420_888 -> NV21 into ring buffer
-            Nv21Result res = FastYuv.imageToNv21(image, buf);
-
-            last = new Nv21Frame(res.getData(), res.getWidth(), res.getHeight(), now);
-            ringIdx = (ringIdx + 1) % RING;
-            lastAcceptTsNs = now;
+            synchronized (snapshotLock) {
+                // The write into the ring slot must be serialized with readers
+                // copying a previously published slot (writeJpeg /
+                // getPreviewFrameMap), otherwise they can read torn data.
+                byte[] buf = ensureRingBuf(w, h);
+                Nv21Result res = ws.imageToNv21(image, buf);
+                last = new Nv21Frame(res.getData(), res.getWidth(), res.getHeight(), now);
+                ringIdx = (ringIdx + 1) % RING;
+                lastAcceptTsNs = now;
+            }
 
             // Fire listener (same thread). Keep it lightweight.
             final OnFrameListener l = onFrameListener;
@@ -163,13 +176,33 @@ public final class LastFrameStore {
     /** Whether there is a frame available. */
     public boolean hasFrame() { return last != null && last.nv21 != null; }
 
+    /** Release all buffers and the libyuv workspace. Call when the camera closes. */
+    public void close() {
+        synchronized (snapshotLock) {
+            last = null;
+            onFrameListener = null;
+            for (int i = 0; i < RING; i++) ring[i] = null;
+            ringIdx = 0;
+            snapshotBuf = null;
+            rotatedBuf = null;
+            ws.close();
+        }
+    }
+
     /** Simple NV21-as-single-plane map for Dart side. */
     @Nullable
     public Map<String, Object> getPreviewFrameMap(boolean copyBytes) {
         Nv21Frame cur = last;
         if (cur == null || cur.nv21 == null) return null;
 
-        byte[] data = copyBytes ? Arrays.copyOf(cur.nv21, cur.nv21.length) : cur.nv21;
+        byte[] data;
+        if (copyBytes) {
+            synchronized (snapshotLock) {
+                data = Arrays.copyOf(cur.nv21, cur.nv21.length);
+            }
+        } else {
+            data = cur.nv21;
+        }
 
         Map<String, Object> out = new HashMap<>(8);
         out.put("format", ImageFormat.NV21);

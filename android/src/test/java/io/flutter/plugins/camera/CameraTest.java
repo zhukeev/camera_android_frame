@@ -64,6 +64,7 @@ import java.util.Objects;
 import org.junit.After;
 import org.junit.Before;
 import org.junit.Test;
+import org.mockito.ArgumentCaptor;
 import org.mockito.ArgumentMatcher;
 import org.mockito.InOrder;
 import org.mockito.MockedConstruction;
@@ -146,6 +147,7 @@ public class CameraTest {
   private CaptureRequest.Builder mockPreviewRequestBuilder;
   private MockedStatic<Camera.HandlerThreadFactory> mockHandlerThreadFactory;
   private HandlerThread mockHandlerThread;
+  private HandlerThread mockIoHandlerThread;
   private MockedStatic<Camera.HandlerFactory> mockHandlerFactory;
   private Handler mockHandler;
 
@@ -161,6 +163,7 @@ public class CameraTest {
     mockPreviewRequestBuilder = mock(CaptureRequest.Builder.class);
     mockHandlerThreadFactory = mockStatic(Camera.HandlerThreadFactory.class);
     mockHandlerThread = mock(HandlerThread.class);
+    mockIoHandlerThread = mock(HandlerThread.class);
     mockHandlerFactory = mockStatic(Camera.HandlerFactory.class);
     mockHandler = mock(Handler.class);
 
@@ -175,8 +178,11 @@ public class CameraTest {
     when(mockCameraProperties.getCameraName()).thenReturn(cameraName);
     mockHandlerFactory.when(() -> Camera.HandlerFactory.create(any())).thenReturn(mockHandler);
     mockHandlerThreadFactory
-        .when(() -> Camera.HandlerThreadFactory.create(any()))
+        .when(() -> Camera.HandlerThreadFactory.create("CameraBackground"))
         .thenReturn(mockHandlerThread);
+    mockHandlerThreadFactory
+        .when(() -> Camera.HandlerThreadFactory.create("CameraIO"))
+        .thenReturn(mockIoHandlerThread);
 
     // Use a wildcard, since `new Range<Integer>[] {...}`
     // results in a 'Generic array creation' error.
@@ -1108,6 +1114,7 @@ public class CameraTest {
     camera.startBackgroundThread();
 
     verify(mockHandlerThread, times(1)).start();
+    verify(mockIoHandlerThread, times(1)).start();
     assertEquals(mockHandler, camera.backgroundHandler);
   }
 
@@ -1117,6 +1124,7 @@ public class CameraTest {
     camera.startBackgroundThread();
 
     verify(mockHandlerThread, times(1)).start();
+    verify(mockIoHandlerThread, times(1)).start();
   }
 
   @Test
@@ -1125,6 +1133,7 @@ public class CameraTest {
     camera.stopBackgroundThread();
 
     verify(mockHandlerThread).quitSafely();
+    verify(mockIoHandlerThread).quitSafely();
     verify(mockHandlerThread, never()).join();
   }
 
@@ -1249,7 +1258,7 @@ public class CameraTest {
 
     final Camera.VideoCaptureSettings parameters =
         new Camera.VideoCaptureSettings(
-            resolutionPreset, enableAudio, fps, videoBitrate, audioBitrate);
+            resolutionPreset, enableAudio, fps, null, videoBitrate, audioBitrate);
 
     // Use a wildcard, since `new Range<Integer>[] {...}`
     // results in a 'Generic array creation' error.
@@ -1327,11 +1336,11 @@ public class CameraTest {
       assertEquals(camera.cameraFeatures.getFpsRange().getValue().getLower(), Integer.valueOf(fps));
       assertEquals(camera.cameraFeatures.getFpsRange().getValue().getUpper(), Integer.valueOf(fps));
 
+      ArgumentCaptor<Range> rangeCaptor = ArgumentCaptor.forClass(Range.class);
       verify(mockRequestBuilder)
-          .set(
-              eq(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE),
-              argThat(
-                  (Range<Integer> range) -> range.getLower() == fps && range.getUpper() == fps));
+          .set(eq(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE), rangeCaptor.capture());
+      assertEquals(Integer.valueOf(fps), rangeCaptor.getValue().getLower());
+      assertEquals(Integer.valueOf(fps), rangeCaptor.getValue().getUpper());
       //endregion
 
       final MediaRecorder recorder = camera.mediaRecorder;
