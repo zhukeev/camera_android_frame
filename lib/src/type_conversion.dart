@@ -1,4 +1,4 @@
-// Copyright 2013 The Flutter Authors. All rights reserved.
+// Copyright 2013 The Flutter Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 
@@ -35,13 +35,15 @@ Map<String, dynamic> imageDataToPlatformData(CameraImageData imageData) {
     'sensorExposureTime': imageData.sensorExposureTime,
     'sensorSensitivity': imageData.sensorSensitivity,
     'planes': imageData.planes
-        .map((CameraImagePlane plane) => {
-              'bytes': plane.bytes,
-              'bytesPerRow': plane.bytesPerRow,
-              'bytesPerPixel': plane.bytesPerPixel,
-              'height': plane.height,
-              'width': plane.width,
-            })
+        .map(
+          (CameraImagePlane plane) => {
+            'bytes': plane.bytes,
+            'bytesPerRow': plane.bytesPerRow,
+            'bytesPerPixel': plane.bytesPerPixel,
+            'height': plane.height,
+            'width': plane.width,
+          },
+        )
         .toList(),
   };
 }

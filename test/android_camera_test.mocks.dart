@@ -137,11 +137,12 @@ class MockCameraApi extends _i1.Mock implements _i2.CameraApi {
       ) as _i4.Future<String>);
 
   @override
-  _i4.Future<void> startVideoRecording(bool? enableStream) =>
+  _i4.Future<void> startVideoRecording(bool? enableStream, {String? videoOutputPath}) =>
       (super.noSuchMethod(
         Invocation.method(
           #startVideoRecording,
           [enableStream],
+          {#videoOutputPath: videoOutputPath},
         ),
         returnValue: _i4.Future<void>.value(),
         returnValueForMissingStub: _i4.Future<void>.value(),
@@ -361,6 +362,17 @@ class MockCameraApi extends _i1.Mock implements _i2.CameraApi {
         Invocation.method(
           #setDescriptionWhileRecording,
           [description],
+        ),
+        returnValue: _i4.Future<void>.value(),
+        returnValueForMissingStub: _i4.Future<void>.value(),
+      ) as _i4.Future<void>);
+
+  @override
+  _i4.Future<void> setJpegImageQuality(int? quality) =>
+      (super.noSuchMethod(
+        Invocation.method(
+          #setJpegImageQuality,
+          [quality],
         ),
         returnValue: _i4.Future<void>.value(),
         returnValueForMissingStub: _i4.Future<void>.value(),

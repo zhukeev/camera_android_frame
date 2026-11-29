@@ -1,3 +1,22 @@
+## 0.10.26
+
+- Synced with upstream `camera_android` 0.10.13:
+  - `setJpegImageQuality` / `JpegQualityFeature` (0.10.11)
+  - Groovy → Kotlin DSL build files (0.10.10+16), AGP in `settings.gradle.kts`
+  - Pigeon 26 regeneration (`Messages.java`, `messages.g.dart`)
+  - custom `videoOutputPath` for recording (0.10.12)
+  - `stopVideoRecording` returns the video path via a dedicated
+    `videoCaptureFile` so `takePicture` during recording no longer clobbers
+    it (0.10.13)
+  - precapture/AF trigger reset via `createTriggerResetCallback`
+  - minSdk 24; dropped `SdkCapabilityChecker.supportsVideoPause` guard
+- Fork-specific build config retained: `io.github.crow-misia.libyuv`
+  dependency, Kotlin plugin, NDK pin, `-Xlint:-classfile` (no `-Werror`).
+- Unit-test workers pinned to Java 21 (Robolectric SDK 36 sandboxes) while
+  the compile toolchain stays on 17.
+- Fork env constraints kept at existing minimums; upstream's
+  Flutter 3.41/Dart 3.11 minimums are not required by the ported code.
+
 ## 0.10.25
 
 - feat: add dedicated IO handler for improved file operations
