@@ -1,3 +1,32 @@
+## 0.11.0
+
+- **Software zero-shutter-lag** (`software: true` on the ZSL APIs, requires
+  `camera_platform_interface_frame` ^2.16.0): `takePicture` serves the
+  freshest speculatively-encoded preview frame — **~1.9 ms vs ~1.3 s**
+  on-device (A256E profile). Preview-resolution output, no AF/AE
+  precapture, no EXIF; skipped when flash may fire. `software: false` →
+  unsupported/no-op (no HAL ZSL backend on camera2). Gated consumption
+  only — flag off pays zero encode cost; `frameFps` remains the idle
+  throttle.
+- **Speculative JPEG encode** in `LastFrameStore` (gated by the ZSL flag):
+  every accepted frame is encoded on a background thread at predicted
+  `takePicture` params; `writeJpeg`/`capturePreviewFrameJpeg` hits serve
+  a file write (~1.4 ms) on a `(frameId, rotation, quality)` match.
+- **Hybrid frame transport**: Java-owned direct-buffer slot bus +
+  `NativeCallable(seq, slot)` delivery + Dart FFI seqlock reads —
+  zero-copy stream at ~7 µs/frame read side vs ~1.3 ms codec marshal.
+  Falls back to the `BinaryCodec` channel when the native lib is absent.
+- **Direct-buffer channel transport**: `BasicMessageChannel` +
+  `BinaryCodec` over Java-owned direct `ByteBuffer` slots — one engine
+  memcpy per frame, no C/FFI required.
+- **Fix: `takePicture` no longer crashes** — `startRegularPreview` now
+  passes `pictureImageReader` as a session output (previously dropped
+  when `frameStreamReader` was added, so the still-capture request hit
+  "unconfigured Input/Output Surface" on every preview session).
+- On-device (A256E, indoor, 720p): all transports deliver 100% of
+  produced frames at the ~8 fps production ceiling — the transport
+  choice affects copies/CPU, not delivered fps at real rates.
+
 ## 0.10.26
 
 - Synced with upstream `camera_android` 0.10.13:
