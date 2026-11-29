@@ -111,11 +111,12 @@ final class FrameRing {
 
   /// Attaches to the ring created on the Java side, or returns null when
   /// the native library can't be loaded (e.g. unit tests on the host).
-  static FrameRing? attach(int address) {
+  /// [libraryPath] overrides the shared-library name for tests.
+  static FrameRing? attach(int address, {String? libraryPath}) {
     if (address == 0) return null;
     try {
-      return FrameRing._(
-          Pointer<Void>.fromAddress(address), DynamicLibrary.open('libframe_ring.so'));
+      return FrameRing._(Pointer<Void>.fromAddress(address),
+          DynamicLibrary.open(libraryPath ?? 'libframe_ring.so'));
     } on Object {
       return null;
     }
