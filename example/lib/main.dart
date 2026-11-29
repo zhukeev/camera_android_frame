@@ -569,7 +569,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
       ResolutionPreset.veryHigh,
       enableAudio: enableAudio,
       imageFormatGroup: ImageFormatGroup.yuv420,
-      frameFps: 6,
+      frameFps: 30,
     );
 
     controller = cameraController;
@@ -662,6 +662,30 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
       }
     }
     print('[shotbench] done');
+
+    // Stream transport benchmark: time-to-first-frame + delivered
+    // count over 3s at frameFps=30. Measures what each branch
+    // actually changed (EventChannel vs BinaryCodec vs NativeCallable).
+    try {
+      final sw = Stopwatch()..start();
+      var firstUs = -1;
+      var count = 0;
+      await controller!.startFrameStream((frame) {
+        if (firstUs < 0) {
+          firstUs = sw.elapsedMicroseconds;
+          print('[streambench] firstFrame=${firstUs}us '
+              '${frame.width}x${frame.height}');
+        }
+        count++;
+      });
+      await Future<void>.delayed(const Duration(seconds: 3));
+      final elapsed = sw.elapsedMilliseconds;
+      await controller!.stopFrameStream();
+      print('[streambench] delivered=$count in ${elapsed}ms '
+          '(${(count * 1000.0 / elapsed).toStringAsFixed(1)} fps)');
+    } catch (e) {
+      print('[streambench] failed: $e');
+    }
   }
 
   void onTakePictureButtonPressed() {
