@@ -209,6 +209,30 @@ final class CameraApiImpl implements Messages.CameraApi {
     camera.saveAsJpeg(imageData,outputPath,rotation.intValue(), quality.intValue(),result);
   }
   @Override
+  public List<Long> getFrameBusAddresses() {
+    requireCamera();
+    return camera.getFrameBusSlotAddresses();
+  }
+
+  @Override
+  public void setFramePostCallback(@NonNull Long address) {
+    camera.setFramePostCallback(address);
+  }
+
+  @Override
+  public Boolean isZeroShutterLagSupported(@NonNull Long cameraId, @NonNull Boolean software) {
+    requireCamera();
+    return camera.isZeroShutterLagSupported(software);
+  }
+
+  @Override
+  public void setZeroShutterLagEnabled(
+      @NonNull Long cameraId, @NonNull Boolean enabled, @NonNull Boolean software) {
+    requireCamera();
+    camera.setZeroShutterLagEnabled(enabled, software);
+  }
+
+  @Override
   public void startListenFrames() {
     requireCamera();
     camera.startListenFrames(frameBytesChannel);

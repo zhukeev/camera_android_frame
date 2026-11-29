@@ -173,6 +173,33 @@ class Camera
      * channel — one engine memcpy per frame, no C/FFI.
      */
     private final DirectFrameBus directFrameBus = new DirectFrameBus();
+
+    /** Slot base addresses handed to Dart for FFI reads (hybrid path). */
+    public java.util.List<Long> getFrameBusSlotAddresses() {
+        java.util.List<Long> out = new ArrayList<>(DirectFrameBus.CAPACITY);
+        for (int i = 0; i < DirectFrameBus.CAPACITY; i++) {
+            out.add(directFrameBus.slotAddress(i));
+        }
+        return out;
+    }
+
+    /**
+     * Registers a Dart NativeCallable pointer posted with each commit
+     * (hybrid path). 0 clears; falls back to the BinaryCodec channel.
+     */
+    public void setFramePostCallback(long address) {
+        if (address != 0L && io.flutter.plugins.camera.media.FrameBusJni.isLibraryLoaded) {
+            lastFrameStore.setNativeFramePoster((seq, slot) -> {
+                if (pendingFrameCallbacks.incrementAndGet() > MAX_PENDING_FRAME_CALLBACKS) {
+                    pendingFrameCallbacks.decrementAndGet();
+                    return; // Dart side is behind; drop this frame.
+                }
+                io.flutter.plugins.camera.media.FrameBusJni.nativePostFrame(address, seq, slot);
+            });
+        } else {
+            lastFrameStore.clearNativeFramePoster();
+        }
+    }
     final ImageStreamReaderUtils imageStreamReaderUtils = new ImageStreamReaderUtils();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LastFrameStore lastFrameStore = new LastFrameStore();
@@ -217,6 +244,11 @@ class Camera
 
     /** File used for still image capture (takePicture). */
     private File captureFile;
+
+    /** Software ZSL: gates speculative JPEG encoding in lastFrameStore and
+     * the takePicture fast path below. Preview-resolution output, no AF/AE
+     * precapture, no EXIF — the defining trade of the software backend. */
+    private volatile boolean zslSoftwareEnabled;
 
     /**
      * File used for video recording. Kept separate from {@link #captureFile} so that calling
@@ -821,6 +853,16 @@ class Camera
             return;
         }
 
+        // Software ZSL: serve the freshest speculated JPEG immediately.
+        // Falls through to the normal still pipeline on any miss.
+        if (tryZslShot()) return;
+
+        proceedWithStillCapture();
+    }
+
+    /** The normal takePicture pipeline once captureFile exists — image
+     * reader listener, then AF/precapture. */
+    private void proceedWithStillCapture() {
         // Listen for picture being taken.
         pictureImageReader.setOnImageAvailableListener(this, backgroundHandler);
 
@@ -831,6 +873,77 @@ class Camera
         } else {
             runPrecaptureSequence();
         }
+    }
+
+    /** The rotation takePictureAfterPrecapture would stamp via
+     * JPEG_ORIENTATION — preview frames get it as pixel rotation. */
+    private int currentPhotoOrientation() {
+        final PlatformChannel.DeviceOrientation lockedOrientation =
+                cameraFeatures.getSensorOrientation().getLockedCaptureOrientation();
+        return lockedOrientation == null
+                ? getDeviceOrientationManager().getPhotoOrientation()
+                : getDeviceOrientationManager().getPhotoOrientation(lockedOrientation);
+    }
+
+    /** The JPEG_QUALITY takePicture would use — the feature only exists
+     * once setJpegImageQuality ran; unset means the encoder default
+     * (90, matching capturePreviewFrameJpeg's default). */
+    private int currentJpegQuality() {
+        final JpegQualityFeature f = cameraFeatures.getJpegQuality();
+        return f == null ? 90 : f.getValue();
+    }
+
+    /** Software ZSL fast path: the freshest buffered frame is already
+     * encoded as a JPEG on the IO thread — the shot is a file write.
+     * Skipped entirely when ZSL is off, flash may fire (precapture is
+     * needed for the flash sequence), or no frame is buffered. A spec
+     * miss falls back to the still-capture pipeline. */
+    private boolean tryZslShot() {
+        if (!zslSoftwareEnabled) return false;
+        final FlashMode flash = cameraFeatures.getFlash().getValue();
+        final boolean hasFrame = lastFrameStore.hasFrame();
+        if (flash != FlashMode.off || !hasFrame) {
+            Log.i(TAG, "zsl shot skipped: flash=" + flash + " hasFrame=" + hasFrame
+                    + " — flash needs the precapture sequence");
+            return false;
+        }
+        final File file = captureFile;
+        final int rot = currentPhotoOrientation();
+        final int q = currentJpegQuality();
+        (ioHandler != null ? ioHandler : backgroundHandler).post(() -> {
+            try {
+                lastFrameStore.writeJpeg(file.getAbsolutePath(), rot, q);
+                mainHandler.post(() -> flutterResult.success(file.getAbsolutePath()));
+            } catch (IOException e) {
+                Log.i(TAG, "zsl shot missed, falling back to still capture");
+                mainHandler.post(this::proceedWithStillCapture);
+            }
+        });
+        return true;
+    }
+
+    /** Software ZSL is supported whenever the preview frame reader is
+     * alive — the speculator encodes its accepted frames. Hardware ZSL
+     * (HAL/reprocessing) is unsupported on this camera2 plugin. */
+    boolean isZeroShutterLagSupported(boolean software) {
+        return software && frameStreamReader != null;
+    }
+
+    void setZeroShutterLagEnabled(boolean enabled, boolean software) {
+        if (!software) {
+            if (enabled) {
+                Log.i(TAG, "hardware ZSL unsupported on camera2 plugin — ignoring");
+            }
+            zslSoftwareEnabled = false;
+            lastFrameStore.setZslEnabled(false);
+            return;
+        }
+        zslSoftwareEnabled = enabled;
+        if (enabled) {
+            lastFrameStore.setSpecParams(
+                    this::currentPhotoOrientation, this::currentJpegQuality);
+        }
+        lastFrameStore.setZslEnabled(enabled);
     }
 
     @SuppressWarnings("unchecked")
@@ -1670,8 +1783,13 @@ class Camera
             return;
         }
 
+        // pictureImageReader must be a session output even though it is not a
+        // repeating-request target — takePictureAfterPrecapture submits a
+        // still-capture request to it.
         createCaptureSession(
-                CameraDevice.TEMPLATE_RECORD, onSuccessCallback);
+                CameraDevice.TEMPLATE_RECORD,
+                onSuccessCallback,
+                pictureImageReader.getSurface());
     }
 
     private void startPreviewWithVideoRendererStream(@Nullable Runnable onSuccessCallback)

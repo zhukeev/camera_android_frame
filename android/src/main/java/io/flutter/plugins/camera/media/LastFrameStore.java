@@ -10,9 +10,13 @@ import io.github.crow_misia.libyuv.Nv21Buffer;
 
 import androidx.annotation.Nullable;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LastFrameStore {
     private static final String TAG = "LastFrameStore";
@@ -43,19 +47,138 @@ public final class LastFrameStore {
         final long tsNs;
         /** DirectFrameBus sequence when the frame lives in a direct slot (0 = Java heap). */
         final long busSeq;
-        Nv21Frame(byte[] b, int w, int h, long t) { this(b, w, h, t, 0); }
-        Nv21Frame(byte[] b, int w, int h, long t, long seq) {
-            nv21 = b; width = w; height = h; tsNs = t; busSeq = seq;
+        /** DirectFrameBus slot index backing this frame (-1 = Java heap). */
+        final int busSlot;
+        Nv21Frame(byte[] b, int w, int h, long t) { this(b, w, h, t, 0, -1); }
+        Nv21Frame(byte[] b, int w, int h, long t, long seq, int slot) {
+            nv21 = b; width = w; height = h; tsNs = t; busSeq = seq; busSlot = slot;
         }
     }
 
     // Latest frame published for cross-thread reads
     private volatile Nv21Frame last;
 
+    // ---- Speculative JPEG (software ZSL): when enabled, encode each
+    // accepted frame in the background at the predicted takePicture
+    // params so a matching shot becomes a file write (~6ms -> ~1ms).
+    private static final class SpecJpeg {
+        final byte[] jpeg;
+        /** Frame identity: busSeq for bus frames, tsNs for heap frames. */
+        final long frameId;
+        /** Pixel-rotation applied before encode, normalized 0-359. */
+        final int rotation;
+        final int quality;
+        SpecJpeg(byte[] jpeg, long frameId, int rotation, int quality) {
+            this.jpeg = jpeg; this.frameId = frameId;
+            this.rotation = rotation; this.quality = quality;
+        }
+    }
+    /** Fallback encode params when Camera hasn't supplied predicted
+     * takePicture params — matches capturePreviewFrameJpeg defaults. */
+    private static final int SPEC_DEFAULT_QUALITY = 90;
+    private static final int SPEC_DEFAULT_ROTATION = 0;
+
+    private final ExecutorService jpegExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "last-frame-jpeg");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean jpegTaskPending = new AtomicBoolean();
+    private volatile SpecJpeg specJpeg;
+    /** ZSL gate — speculation only runs while software ZSL is enabled. */
+    private volatile boolean zslEnabled;
+    /** Predicted takePicture params (rotation, quality) — set by Camera
+     * so speculation matches the real shot's parameters. */
+    private volatile java.util.function.IntSupplier specRotation =
+            () -> SPEC_DEFAULT_ROTATION;
+    private volatile java.util.function.IntSupplier specQuality =
+            () -> SPEC_DEFAULT_QUALITY;
+
+    public void setZslEnabled(boolean enabled) {
+        zslEnabled = enabled;
+        if (!enabled) specJpeg = null;
+    }
+
+    /** Suppliers consulted at encode time for the params a real shot
+     * will request (mirrors takePicture's JPEG_ORIENTATION/quality). */
+    public void setSpecParams(
+            java.util.function.IntSupplier rotation,
+            java.util.function.IntSupplier quality) {
+        specRotation = rotation;
+        specQuality = quality;
+    }
+
+    private static long frameIdOf(Nv21Frame f) {
+        return f.busSeq > 0 ? f.busSeq : f.tsNs;
+    }
+
+    private void maybeSpeculateJpeg() {
+        if (!zslEnabled) return;
+        if (!jpegTaskPending.compareAndSet(false, true)) return;
+        try {
+            jpegExec.execute(() -> {
+                try {
+                    final Nv21Frame f = last;
+                    if (f == null) return;
+                    byte[] nv21 = f.nv21;
+                    if (nv21 == null) {
+                        final DirectFrameBus bus = directBus;
+                        if (bus == null) return;
+                        nv21 = bus.copyOut(f.busSeq);
+                        if (nv21 == null) return;
+                    }
+                    final int rot =
+                            ((specRotation.getAsInt() % 360) + 360) % 360;
+                    final int q = specQuality.getAsInt();
+                    byte[] toCompress = nv21;
+                    int cw = f.width, ch = f.height;
+                    if (rot != 0) {
+                        int rw = (rot % 180 == 0) ? f.width : f.height;
+                        int rh = (rot % 180 == 0) ? f.height : f.width;
+                        byte[] rotated = new byte[nv21Size(rw, rh)];
+                        ws.rotateNv21(nv21, f.width, f.height, rot, rotated);
+                        toCompress = rotated;
+                        cw = rw; ch = rh;
+                    }
+                    final ByteArrayOutputStream bos =
+                            new ByteArrayOutputStream(toCompress.length / 4);
+                    final YuvImage yuv = new YuvImage(
+                            toCompress, ImageFormat.NV21, cw, ch, null);
+                    if (yuv.compressToJpeg(
+                            new Rect(0, 0, cw, ch), q, bos)) {
+                        specJpeg = new SpecJpeg(
+                                bos.toByteArray(), frameIdOf(f), rot, q);
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "speculative jpeg encode failed", t);
+                } finally {
+                    jpegTaskPending.set(false);
+                }
+            });
+        } catch (Throwable rejected) {
+            // Executor already shut down (camera closed).
+            jpegTaskPending.set(false);
+        }
+    }
+
     /** Sink invoked with a send-ready direct ByteBuffer for every accepted bus frame. */
     public static interface DirectFrameSink {
         void onFrame(java.nio.ByteBuffer frame);
     }
+
+    /** Poster invoked with (seq, slot) for the NativeCallable hybrid path. */
+    public static interface NativeFramePoster {
+        void post(long seq, int slot);
+    }
+
+    /** Optional poster for the hybrid path; preferred over directSink when set. */
+    @Nullable private volatile NativeFramePoster nativePoster;
+
+    public void setNativeFramePoster(@Nullable NativeFramePoster poster) {
+        this.nativePoster = poster;
+    }
+
+    public void clearNativeFramePoster() { this.nativePoster = null; }
 
     /** Optional direct-buffer bus (see DirectFrameBus). Null = Java-heap path. */
     @Nullable private DirectFrameBus directBus;
@@ -144,7 +267,7 @@ public final class LastFrameStore {
                     dst.close();
                     long seq = bus.commit(slot, w, h, 1 /* nv21 */, now, nv21Size(w, h));
                     if (seq > 0) {
-                        last = new Nv21Frame(null, w, h, now, seq);
+                        last = new Nv21Frame(null, w, h, now, seq, slot);
                         published = true;
                     }
                 }
@@ -157,6 +280,7 @@ public final class LastFrameStore {
                 lastAcceptTsNs = now;
             }
 
+            maybeSpeculateJpeg();
             fireListener();
             return true;
         } catch (Throwable t) {
@@ -168,12 +292,23 @@ public final class LastFrameStore {
     }
 
     private void fireListener() {
-        // Direct-buffer fast path: hand the send-ready view to the
+        final Nv21Frame cur = last;
+        if (cur == null) return;
+        // Hybrid fast path: post (seq, slot) straight into Dart via
+        // NativeCallable — no channel at all; Dart reads the slot via
+        // FFI with seqlock validation.
+        final NativeFramePoster np = nativePoster;
+        if (np != null && cur.busSeq > 0) {
+            try { np.post(cur.busSeq, cur.busSlot); } catch (Throwable t) {
+                Log.w(TAG, "native frame poster failed", t);
+            }
+            return;
+        }
+        // Direct-buffer path: hand the send-ready view to the
         // BinaryCodec channel — one engine memcpy, no map marshal.
         final DirectFrameSink ds = directSink;
-        final Nv21Frame cur = last;
         final DirectFrameBus bus = directBus;
-        if (ds != null && cur != null && cur.busSeq > 0 && bus != null) {
+        if (ds != null && cur.busSeq > 0 && bus != null) {
             java.nio.ByteBuffer view = bus.sendView(cur.busSeq);
             if (view != null) {
                 try { ds.onFrame(view); } catch (Throwable t) {
@@ -197,6 +332,19 @@ public final class LastFrameStore {
     public String writeJpeg(String outputPath, int rotationDegrees, int quality) throws IOException {
         Nv21Frame f = last;
         if (f == null) throw new IOException("No frame available");
+
+        // Speculative fast path: the frame was already encoded on the
+        // IO thread at accept() time — the shot is just a file write.
+        final int normRot = ((rotationDegrees % 360) + 360) % 360;
+        final SpecJpeg sj = specJpeg;
+        if (sj != null && sj.frameId == frameIdOf(f)
+                && normRot == sj.rotation && quality == sj.quality) {
+            try (FileOutputStream fos = new FileOutputStream(outputPath)) {
+                fos.write(sj.jpeg);
+            }
+            return outputPath;
+        }
+
         if (f.nv21 == null) {
             // Direct-bus frame: pull a snapshot for encoding (one copy —
             // snapshots are rare compared to the stream path).
@@ -249,6 +397,8 @@ public final class LastFrameStore {
 
     /** Release all buffers and the libyuv workspace. Call when the camera closes. */
     public void close() {
+        jpegExec.shutdownNow();
+        specJpeg = null;
         synchronized (snapshotLock) {
             last = null;
             onFrameListener = null;

@@ -40,6 +40,11 @@ class DirectFrameBus(
     private val buffers = Array(capacity) {
         ByteBuffer.allocateDirect(slotSize).order(ByteOrder.LITTLE_ENDIAN)
     }
+
+    /** Raw slot addresses for the FFI/seqlock path (0 when lib absent). */
+    private val slotAddrs = LongArray(capacity) {
+        if (FrameBusJni.isLibraryLoaded) FrameBusJni.nativeBufferAddress(buffers[it]) else 0L
+    }
     private val metas = LongArray(capacity) // committed seq per slot, 0 = unused
     private var writeIdx = 0
     private var nextSeq = 1L
@@ -49,6 +54,10 @@ class DirectFrameBus(
     @Volatile
     var lastCommittedSlot = -1
         private set
+
+    /** Raw base address of a slot for the Dart FFI side (hybrid path).
+     * 0 when the native lib is absent — attach must bail on zeros. */
+    fun slotAddress(slot: Int): Long = slotAddrs[slot]
 
     /** The slot's payload region — what libyuv writes NV21 into. */
     fun payloadBuffer(slot: Int): ByteBuffer =
@@ -78,12 +87,24 @@ class DirectFrameBus(
         val buf = buffers[slot]
         buf.order(ByteOrder.LITTLE_ENDIAN)
         val seq = nextSeq++
-        buf.putLong(0, seq)
-        buf.putInt(8, width)
-        buf.putInt(12, height)
-        buf.putInt(16, format)
-        buf.putInt(20, len)
-        buf.putLong(24, tsNs)
+        val addr = slotAddrs[slot]
+        if (addr != 0L) {
+            // Release-store the seq — orders the payload writes before
+            // it so the Dart seqlock reader never sees a torn frame.
+            buf.putInt(8, width)
+            buf.putInt(12, height)
+            buf.putInt(16, format)
+            buf.putInt(20, len)
+            buf.putLong(24, tsNs)
+            FrameBusJni.nativeCommitSeq(addr, seq)
+        } else {
+            buf.putLong(0, seq)
+            buf.putInt(8, width)
+            buf.putInt(12, height)
+            buf.putInt(16, format)
+            buf.putInt(20, len)
+            buf.putLong(24, tsNs)
+        }
         metas[slot] = seq
         lastCommittedSlot = slot
         committed++

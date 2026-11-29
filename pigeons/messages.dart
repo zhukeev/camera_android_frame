@@ -150,6 +150,28 @@ abstract class CameraApi {
     int quality,
   );
 
+  /// Base addresses of the DirectFrameBus slots for the hybrid FFI
+  /// path — read once at attach, indexed by the slot the producer
+  /// posts. Empty when the hybrid native library is unavailable.
+  List<int> getFrameBusAddresses();
+
+  /// Registers a Dart NativeCallable listener pointer that the
+  /// producer invokes with each committed (seq, slot) — replaces the
+  /// frameBytes channel with a direct native→Dart call. Pass 0 to
+  /// clear and fall back to the channel.
+  void setFramePostCallback(int address);
+
+  /// Whether zero-shutter-lag is available. [software] selects the
+  /// preview-frame backend (speculative encode of the freshest
+  /// buffered frame); `false` means the HAL/reprocessing backend,
+  /// which this plugin does not support.
+  bool isZeroShutterLagSupported(int cameraId, bool software);
+
+  /// Enables software ZSL: gates the speculative JPEG encode and the
+  /// takePicture redirect. `software: false` clears the flag and logs
+  /// unsupported (no HAL backend).
+  void setZeroShutterLagEnabled(int cameraId, bool enabled, bool software);
+
   /// Start listening for preview frames
   void startListenFrames();
 
