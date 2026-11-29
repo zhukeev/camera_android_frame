@@ -3,7 +3,7 @@ description: Android implementation of the camera plugin.
 repository: https://github.com/zhukeev/camera_android_frame
 issue_tracker: https://github.com/zhukeev/camera_android_frame/issues
 
-version: 0.10.25
+version: 0.10.26
 
 environment:
   sdk: ^3.6.0
@@ -19,10 +19,11 @@ flutter:
         dartPluginClass: AndroidCamera
 
 dependencies:
-  camera_platform_interface_frame: ^2.10.12
+  camera_platform_interface_frame: ^2.15.1
   flutter:
     sdk: flutter
   flutter_plugin_android_lifecycle: ^2.0.2
+  meta: ^1.10.0
   stream_transform: ^2.0.0
 
 dependency_overrides:
@@ -38,7 +39,7 @@ dev_dependencies:
     sdk: flutter
   leak_tracker_flutter_testing: any
   mockito: ^5.4.4
-  pigeon: ^22.4.1
+  pigeon: ^26.1.1
 
 topics:
   - camera

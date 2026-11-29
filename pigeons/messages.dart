@@ -1,4 +1,4 @@
-// Copyright 2013 The Flutter Authors. All rights reserved.
+// Copyright 2013 The Flutter Authors
 // Use of this source code is governed by a BSD-style license that can be
 // found in the LICENSE file.
 import 'package:pigeon/pigeon.dart';
@@ -11,7 +11,6 @@ import 'package:pigeon/pigeon.dart';
     copyrightHeader: 'pigeons/copyright.txt',
   ),
 )
-
 /// Pigeon equivalent of [CameraLensDirection].
 enum PlatformCameraLensDirection { front, back, external }
 
@@ -144,8 +143,12 @@ abstract class CameraApi {
 
   /// Save a preview frame to the given path.
   @async
-  String saveAsJpeg(Map<String, Object> imageData, String outputPath,
-      int rotation, int quality);
+  String saveAsJpeg(
+    Map<String, Object> imageData,
+    String outputPath,
+    int rotation,
+    int quality,
+  );
 
   /// Start listening for preview frames
   void startListenFrames();
@@ -161,7 +164,7 @@ abstract class CameraApi {
   void receivedFrameStreamData();
 
   /// Starts recording a video on the camera with the given ID.
-  void startVideoRecording(bool enableStream);
+  void startVideoRecording(bool enableStream, {String? videoOutputPath});
 
   /// Ends video recording on the camera with the given ID and returns the path
   /// to the resulting file.
@@ -236,6 +239,9 @@ abstract class CameraApi {
   ///
   /// This should be called only while video recording is active.
   void setDescriptionWhileRecording(String description);
+
+  /// Sets the JPEG compression quality for still image capture.
+  void setJpegImageQuality(int quality);
 }
 
 /// Handles calls from native side to Dart that are not camera-specific.
