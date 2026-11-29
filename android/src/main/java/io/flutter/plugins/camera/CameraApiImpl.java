@@ -11,8 +11,11 @@ import android.os.Looper;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import io.flutter.plugin.common.BasicMessageChannel;
+import io.flutter.plugin.common.BinaryCodec;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.EventChannel;
+import java.nio.ByteBuffer;
 import io.flutter.plugins.camera.CameraPermissions.PermissionsRegistry;
 import io.flutter.plugins.camera.features.CameraFeatureFactoryImpl;
 import io.flutter.plugins.camera.features.Point;
@@ -31,7 +34,7 @@ final class CameraApiImpl implements Messages.CameraApi {
   private final PermissionsRegistry permissionsRegistry;
   private final TextureRegistry textureRegistry;
   private final EventChannel imageStreamChannel;
-  private final EventChannel framesStreamChannel;
+  private final BasicMessageChannel<ByteBuffer> frameBytesChannel;
   @VisibleForTesting @Nullable Camera camera;
 
   CameraApiImpl(
@@ -48,8 +51,9 @@ final class CameraApiImpl implements Messages.CameraApi {
 
     imageStreamChannel =
         new EventChannel(messenger, "plugins.flutter.io/camera_android/imageStream");
-    framesStreamChannel =
-        new EventChannel(messenger, "plugins.flutter.io/camera_android/framesStream");
+    frameBytesChannel =
+        new BasicMessageChannel<>(messenger, "plugins.flutter.io/camera_android/frameBytes",
+                BinaryCodec.INSTANCE);
     Messages.CameraApi.setUp(messenger, this);
   }
 
@@ -207,7 +211,7 @@ final class CameraApiImpl implements Messages.CameraApi {
   @Override
   public void startListenFrames() {
     requireCamera();
-    camera.startListenFrames(framesStreamChannel );
+    camera.startListenFrames(frameBytesChannel);
   }
 @Override
   public void stopListenFrames() {

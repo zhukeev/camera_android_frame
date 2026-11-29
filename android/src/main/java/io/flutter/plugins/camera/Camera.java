@@ -44,9 +44,11 @@ import androidx.annotation.VisibleForTesting;
 import io.flutter.BuildConfig;
 import io.flutter.embedding.engine.systemchannels.PlatformChannel;
 import io.flutter.plugins.camera.media.ImageStreamReaderUtils;
+import io.flutter.plugins.camera.media.DirectFrameBus;
 import io.flutter.plugins.camera.media.LastFrameStore;
 import io.flutter.plugins.camera.media.FastYuv;
 
+import io.flutter.plugin.common.BasicMessageChannel;
 import io.flutter.plugin.common.EventChannel;
 import io.flutter.plugins.camera.features.CameraFeature;
 import io.flutter.plugins.camera.features.CameraFeatureFactory;
@@ -84,6 +86,7 @@ import java.util.Arrays;
 import java.util.Map;
 import java.util.List;
 import java.util.Locale;
+import java.nio.ByteBuffer;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.atomic.AtomicInteger;
@@ -164,7 +167,12 @@ class Camera
     ImageStreamReader imageStreamReader;
     ImageReader frameStreamReader;
 
-    private EventChannel.EventSink frameStreamSink = null;
+    /**
+     * Direct-buffer bus for the frames stream: NV21 lands in a direct
+     * ByteBuffer and the buffer itself is sent over a BinaryCodec
+     * channel — one engine memcpy per frame, no C/FFI.
+     */
+    private final DirectFrameBus directFrameBus = new DirectFrameBus();
     final ImageStreamReaderUtils imageStreamReaderUtils = new ImageStreamReaderUtils();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LastFrameStore lastFrameStore = new LastFrameStore();
@@ -1021,44 +1029,45 @@ class Camera
         pendingFrameCallbacks.updateAndGet(v -> v > 0 ? v - 1 : 0);
     }
 
-    // Starts listening: store sink and send the latest frame once, keep stream open.
-    public void startListenFrames(@NonNull EventChannel frameStreamChannel) {
+    /**
+     * Starts listening: NV21 is written directly into a DirectFrameBus
+     * slot and the slot (header + payload) is sent over a BinaryCodec
+     * message channel — one synchronous engine memcpy per frame.
+     */
+    public void startListenFrames(@NonNull BasicMessageChannel<ByteBuffer> frameBytesChannel) {
         pendingFrameCallbacks.set(0);
+        lastFrameStore.setDirectBus(directFrameBus);
 
-        lastFrameStore.setOnFrameListener(frameMap -> {
-            final EventChannel.EventSink sink = frameStreamSink;
-            if (sink == null) return;
+        lastFrameStore.setDirectFrameSink(frame -> {
             if (pendingFrameCallbacks.incrementAndGet() > MAX_PENDING_FRAME_CALLBACKS) {
                 pendingFrameCallbacks.decrementAndGet();
                 return; // Dart side is behind; drop this frame.
             }
-            // deliver on main thread
+            // Three requirements the engine imposes on channel sends:
+            //   1. main thread (dispatchPlatformMessage is @UiThread),
+            //   2. a DIRECT ByteBuffer (native reads it via
+            //      GetDirectBufferAddress — heap buffers give NULL),
+            //   3. buffer.position() == payload length — the engine
+            //      copies position() bytes from the buffer base, so a
+            //      freshly-written (unflipped) buffer is correct.
+            // Snapshot the slot view into a direct buffer on the IO
+            // thread (1 memcpy, frees the slot instantly), then the
+            // engine's dispatch memcpy is the second copy.
+            final java.nio.ByteBuffer copy =
+                    java.nio.ByteBuffer.allocateDirect(frame.remaining());
+            copy.put(frame); // leaves position() == payload length
             mainHandler.post(() -> {
                 try {
-                    sink.success(frameMap);
+                    frameBytesChannel.send(copy);
                 } catch (Throwable t) {
                     pendingFrameCallbacks.decrementAndGet();
                 }
             });
-        }, /*copyBytesForCallback=*/true);
-
-        frameStreamChannel.setStreamHandler(new EventChannel.StreamHandler() {
-            @Override
-            public void onListen(Object arguments, EventChannel.EventSink events) {
-                frameStreamSink = events;
-            }
-
-            @Override
-            public void onCancel(Object arguments) {
-                frameStreamSink = null;
-                pendingFrameCallbacks.set(0);
-            }
         });
     }
 
     public void stopListenFrames() {
-        lastFrameStore.clearOnFrameListener();
-        frameStreamSink = null;
+        lastFrameStore.clearDirectFrameSink();
         pendingFrameCallbacks.set(0);
     }
 

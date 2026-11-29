@@ -6,6 +6,7 @@ import android.graphics.YuvImage;
 import io.flutter.plugins.camera.types.CameraCaptureProperties;
 import android.media.Image;
 import android.util.Log;
+import io.github.crow_misia.libyuv.Nv21Buffer;
 
 import androidx.annotation.Nullable;
 
@@ -40,11 +41,36 @@ public final class LastFrameStore {
         final byte[] nv21;
         final int width, height;
         final long tsNs;
-        Nv21Frame(byte[] b, int w, int h, long t) { nv21 = b; width = w; height = h; tsNs = t; }
+        /** DirectFrameBus sequence when the frame lives in a direct slot (0 = Java heap). */
+        final long busSeq;
+        Nv21Frame(byte[] b, int w, int h, long t) { this(b, w, h, t, 0); }
+        Nv21Frame(byte[] b, int w, int h, long t, long seq) {
+            nv21 = b; width = w; height = h; tsNs = t; busSeq = seq;
+        }
     }
 
     // Latest frame published for cross-thread reads
     private volatile Nv21Frame last;
+
+    /** Sink invoked with a send-ready direct ByteBuffer for every accepted bus frame. */
+    public static interface DirectFrameSink {
+        void onFrame(java.nio.ByteBuffer frame);
+    }
+
+    /** Optional direct-buffer bus (see DirectFrameBus). Null = Java-heap path. */
+    @Nullable private DirectFrameBus directBus;
+
+    /** Enables the direct-buffer transport; frames stop touching the Java heap for writes. */
+    public void setDirectBus(@Nullable DirectFrameBus bus) { this.directBus = bus; }
+
+    @Nullable public DirectFrameBus getDirectBus() { return directBus; }
+
+    /** Optional low-level sink delivering raw direct buffers (BinaryCodec transport). */
+    @Nullable private volatile DirectFrameSink directSink;
+
+    public void setDirectFrameSink(@Nullable DirectFrameSink sink) { this.directSink = sink; }
+
+    public void clearDirectFrameSink() { this.directSink = null; }
 
     // Throttling: default ~5 fps
     private static final long DEFAULT_MIN_INTERVAL_NS = 200_000_000L;
@@ -106,23 +132,32 @@ public final class LastFrameStore {
                 // The write into the ring slot must be serialized with readers
                 // copying a previously published slot (writeJpeg /
                 // getPreviewFrameMap), otherwise they can read torn data.
-                byte[] buf = ensureRingBuf(w, h);
-                Nv21Result res = ws.imageToNv21(image, buf);
-                last = new Nv21Frame(res.getData(), res.getWidth(), res.getHeight(), now);
-                ringIdx = (ringIdx + 1) % RING;
+                final DirectFrameBus bus = directBus;
+                boolean published = false;
+                if (bus != null) {
+                    // Direct-buffer path: NV21 lands inside the slot's
+                    // payload region — no Java-heap copy at all.
+                    int slot = bus.acquireWrite();
+                    Nv21Buffer dst = Nv21Buffer.Factory.wrap(
+                            bus.payloadBuffer(slot), w, h);
+                    ws.imageToNv21Into(image, dst);
+                    dst.close();
+                    long seq = bus.commit(slot, w, h, 1 /* nv21 */, now, nv21Size(w, h));
+                    if (seq > 0) {
+                        last = new Nv21Frame(null, w, h, now, seq);
+                        published = true;
+                    }
+                }
+                if (!published) {
+                    byte[] buf = ensureRingBuf(w, h);
+                    Nv21Result res = ws.imageToNv21(image, buf);
+                    last = new Nv21Frame(res.getData(), res.getWidth(), res.getHeight(), now);
+                    ringIdx = (ringIdx + 1) % RING;
+                }
                 lastAcceptTsNs = now;
             }
 
-            // Fire listener (same thread). Keep it lightweight.
-            final OnFrameListener l = onFrameListener;
-            if (l != null) {
-                Map<String, Object> map = getPreviewFrameMap(copyBytesForCallback);
-                if (map != null) {
-                    try { l.onFrame(map); } catch (Throwable t) {
-                        Log.w(TAG, "onFrame listener failed", t);
-                    }
-                }
-            }
+            fireListener();
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "accept failed", t);
@@ -132,10 +167,44 @@ public final class LastFrameStore {
         }
     }
 
+    private void fireListener() {
+        // Direct-buffer fast path: hand the send-ready view to the
+        // BinaryCodec channel — one engine memcpy, no map marshal.
+        final DirectFrameSink ds = directSink;
+        final Nv21Frame cur = last;
+        final DirectFrameBus bus = directBus;
+        if (ds != null && cur != null && cur.busSeq > 0 && bus != null) {
+            java.nio.ByteBuffer view = bus.sendView(cur.busSeq);
+            if (view != null) {
+                try { ds.onFrame(view); } catch (Throwable t) {
+                    Log.w(TAG, "direct frame sink failed", t);
+                }
+            }
+            return;
+        }
+        final OnFrameListener l = onFrameListener;
+        if (l != null) {
+            Map<String, Object> map = getPreviewFrameMap(copyBytesForCallback);
+            if (map != null) {
+                try { l.onFrame(map); } catch (Throwable t) {
+                    Log.w(TAG, "onFrame listener failed", t);
+                }
+            }
+        }
+    }
+
     /** Save latest NV21 frame as JPEG without EXIF (rotation applied via pixels). */
     public String writeJpeg(String outputPath, int rotationDegrees, int quality) throws IOException {
         Nv21Frame f = last;
-        if (f == null || f.nv21 == null) throw new IOException("No frame available");
+        if (f == null) throw new IOException("No frame available");
+        if (f.nv21 == null) {
+            // Direct-bus frame: pull a snapshot for encoding (one copy —
+            // snapshots are rare compared to the stream path).
+            final DirectFrameBus bus = directBus;
+            byte[] nv21 = bus == null ? null : bus.copyOut(f.busSeq);
+            if (nv21 == null) throw new IOException("Frame was overwritten");
+            f = new Nv21Frame(nv21, f.width, f.height, f.tsNs);
+        }
 
         final byte[] src;
         final int w = f.width, h = f.height;
@@ -174,7 +243,9 @@ public final class LastFrameStore {
     }
 
     /** Whether there is a frame available. */
-    public boolean hasFrame() { return last != null && last.nv21 != null; }
+    public boolean hasFrame() {
+        return last != null && (last.nv21 != null || last.busSeq > 0);
+    }
 
     /** Release all buffers and the libyuv workspace. Call when the camera closes. */
     public void close() {
@@ -193,15 +264,23 @@ public final class LastFrameStore {
     @Nullable
     public Map<String, Object> getPreviewFrameMap(boolean copyBytes) {
         Nv21Frame cur = last;
-        if (cur == null || cur.nv21 == null) return null;
+        if (cur == null) return null;
+        byte[] frameBytes = cur.nv21;
+        if (frameBytes == null && cur.busSeq > 0) {
+            // Direct-bus frame: pull path gets a one-off copy of the
+            // payload (rare — the stream path sends the buffer itself).
+            final DirectFrameBus bus = directBus;
+            frameBytes = bus == null ? null : bus.copyOut(cur.busSeq);
+        }
+        if (frameBytes == null) return null;
 
         byte[] data;
         if (copyBytes) {
             synchronized (snapshotLock) {
-                data = Arrays.copyOf(cur.nv21, cur.nv21.length);
+                data = Arrays.copyOf(frameBytes, frameBytes.length);
             }
         } else {
-            data = cur.nv21;
+            data = frameBytes;
         }
 
         Map<String, Object> out = new HashMap<>(8);
