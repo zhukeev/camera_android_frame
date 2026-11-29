@@ -7,6 +7,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:camera_android_frame/src/frame_ring.dart';
+import 'package:camera_android_frame/src/type_conversion.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -125,9 +126,9 @@ void main() {
         sw.start();
         final encoded = codec.encodeMessage(frameMap(payload))!;
         final decoded = codec.decodeMessage(encoded) as Map;
-        final planes = decoded['planes'] as List;
-        final b = (planes[0] as Map)['bytes'] as Uint8List;
-        final _ = b[b.length - 1];
+        // The old path also builds a CameraImageData per frame.
+        final img = cameraImageFromPlatformData(decoded);
+        final _ = img.planes[0].bytes[img.planes[0].bytes.length - 1];
         sw.stop();
       }
       final marshalUs = sw.elapsedMicroseconds / frames;
@@ -145,6 +146,43 @@ void main() {
 
       expect(ring!.committedFrames, frames);
       expect(ffiUs < marshalUs, isTrue);
+    });
+
+    test('produce-side copy: per-byte loop vs bulk write', () {
+      // Approximates the FastYuv fix: the old imageToI420Into copied
+      // plane bytes one-by-one (worse on-device — a JNI ByteBuffer.get
+      // per byte); the libyuv path is one native call ≈ memcpy. Dart
+      // proxies: per-element loop vs setRange over the same 3 MB.
+      final src = Uint8List(nv21Len)..fillRange(0, nv21Len, 9);
+      final dst = Uint8List(nv21Len);
+
+      var sw = Stopwatch()..start();
+      for (var f = 0; f < frames; f++) {
+        for (var i = 0; i < nv21Len; i++) {
+          dst[i] = src[i];
+        }
+      }
+      sw.stop();
+      final loopUs = sw.elapsedMicroseconds / frames;
+
+      sw = Stopwatch()..start();
+      for (var f = 0; f < frames; f++) {
+        dst.setRange(0, nv21Len, src);
+      }
+      sw.stop();
+      final bulkUs = sw.elapsedMicroseconds / frames;
+
+      // ignore: avoid_print
+      print(
+        'produce-copy ${(nv21Len / 1048576).toStringAsFixed(1)} MB, '
+        '$frames frames (Dart proxy — real gap is larger via JNI):\n'
+        '  per-byte loop (old copyPlane): '
+        '${loopUs.toStringAsFixed(1)} us/frame\n'
+        '  bulk write (libyuv/native):    '
+        '${bulkUs.toStringAsFixed(1)} us/frame\n'
+        '  speedup: ${(loopUs / bulkUs).toStringAsFixed(1)}x',
+      );
+      expect(bulkUs < loopUs, isTrue);
     });
   });
 }
