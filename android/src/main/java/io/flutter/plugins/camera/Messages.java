@@ -972,6 +972,13 @@ public class Messages {
     void startListenFrames();
     /** Stop listening for preview frames */
     void stopListenFrames();
+    /**
+     * Called by the Dart side of the plugin when it has received the last
+     * frame sent on the frames stream.
+     *
+     * This is used to throttle sending frames across the channel.
+     */
+    void receivedFrameStreamData(@NonNull VoidResult result);
     /** Starts recording a video on the camera with the given ID. */
     void startVideoRecording(@NonNull Boolean enableStream);
     /**
@@ -1342,6 +1349,33 @@ public class Messages {
                   wrapped = wrapError(exception);
                 }
                 reply.reply(wrapped);
+              });
+        } else {
+          channel.setMessageHandler(null);
+        }
+      }
+      {
+        BasicMessageChannel<Object> channel =
+            new BasicMessageChannel<>(
+                binaryMessenger, "dev.flutter.pigeon.camera_android_frame.CameraApi.receivedFrameStreamData" + messageChannelSuffix, getCodec());
+        if (api != null) {
+          channel.setMessageHandler(
+              (message, reply) -> {
+                ArrayList<Object> wrapped = new ArrayList<>();
+                VoidResult resultCallback =
+                    new VoidResult() {
+                      public void success() {
+                        wrapped.add(0, null);
+                        reply.reply(wrapped);
+                      }
+
+                      public void error(Throwable error) {
+                        ArrayList<Object> wrappedError = wrapError(error);
+                        reply.reply(wrappedError);
+                      }
+                    };
+
+                api.receivedFrameStreamData(resultCallback);
               });
         } else {
           channel.setMessageHandler(null);

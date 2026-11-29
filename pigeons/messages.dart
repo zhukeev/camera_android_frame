@@ -153,6 +153,13 @@ abstract class CameraApi {
   /// Stop listening for preview frames
   void stopListenFrames();
 
+  /// Called by the Dart side of the plugin when it has received the last
+  /// frame sent on the frames stream.
+  ///
+  /// This is used to throttle sending frames across the channel.
+  @async
+  void receivedFrameStreamData();
+
   /// Starts recording a video on the camera with the given ID.
   void startVideoRecording(bool enableStream);
 

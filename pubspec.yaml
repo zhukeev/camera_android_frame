@@ -19,15 +19,21 @@ flutter:
         dartPluginClass: AndroidCamera
 
 dependencies:
-  camera_platform_interface_frame: ^2.10.11
+  camera_platform_interface_frame: ^2.10.12
   flutter:
     sdk: flutter
   flutter_plugin_android_lifecycle: ^2.0.2
   stream_transform: ^2.0.0
 
+dependency_overrides:
+  # 2.10.12 is not yet published; resolve the sibling checkout meanwhile.
+  camera_platform_interface_frame:
+    path: ../camera_platform_interface_frame
+
 dev_dependencies:
   async: ^2.5.0
   build_runner: ^2.4.11
+  flutter_lints: ^5.0.0
   flutter_test:
     sdk: flutter
   leak_tracker_flutter_testing: any

@@ -4,8 +4,6 @@
 
 package io.flutter.plugins.camera;
 
-import android.os.SystemClock;
-
 import android.annotation.SuppressLint;
 import android.annotation.TargetApi;
 import android.app.Activity;
@@ -13,12 +11,6 @@ import android.content.Context;
 
 import java.io.FileOutputStream;
 import java.io.IOException;
-
-import androidx.exifinterface.media.ExifInterface;
-
-import java.util.concurrent.atomic.AtomicLong;
-
-import android.os.SystemClock;
 
 import android.graphics.YuvImage;
 import android.graphics.SurfaceTexture;
@@ -36,16 +28,12 @@ import android.media.EncoderProfiles;
 import android.media.ImageReader;
 import android.media.MediaRecorder;
 import android.os.Build.VERSION_CODES;
-import android.graphics.Bitmap;
-import android.graphics.BitmapFactory;
-import android.graphics.Matrix;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
 import android.util.Log;
 import android.util.Range;
 import android.util.Size;
-import android.view.Display;
 import android.view.Surface;
 
 import androidx.annotation.NonNull;
@@ -86,22 +74,17 @@ import io.flutter.view.TextureRegistry.SurfaceTextureEntry;
 import android.graphics.Rect;
 import android.graphics.ImageFormat;
 
-import java.io.ByteArrayOutputStream;
-
 import android.media.Image;
 
-import java.nio.ByteBuffer;
 import java.io.File;
-import java.io.IOException;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Map;
-import java.util.concurrent.ArrayBlockingQueue;
-import java.util.concurrent.LinkedBlockingDeque;
-import java.util.concurrent.TimeUnit;
 import java.util.List;
 import java.util.Locale;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicInteger;
 
 @FunctionalInterface
 interface ErrorCallback {
@@ -183,6 +166,12 @@ class Camera
     final ImageStreamReaderUtils imageStreamReaderUtils = new ImageStreamReaderUtils();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LastFrameStore lastFrameStore = new LastFrameStore();
+
+    /**
+     * Executor used for {@link SessionConfiguration} callbacks. Cached so session
+     * rebuilds don't leak a thread per creation; shut down in {@link #close()}.
+     */
+    private final ExecutorService sessionCallbackExecutor = Executors.newSingleThreadExecutor();
 
     private final Object jpegScratchLock = new Object();
     @Nullable
@@ -464,21 +453,34 @@ class Camera
                 this.imageFormatGroup,
                 1);
         frameStreamReader = ImageReader.newInstance(
-                resolutionFeature.getCaptureSize().getWidth(),
-                resolutionFeature.getCaptureSize().getHeight(),
-                ImageStreamReader.computeStreamImageFormat(imageFormatGroup),
+                resolutionFeature.getPreviewSize().getWidth(),
+                resolutionFeature.getPreviewSize().getHeight(),
+                ImageFormat.YUV_420_888,
                 4);
 
         lastFrameStore.setFrameFps(videoCaptureSettings.frameFps);
-        frameStreamReader.setOnImageAvailableListener(reader -> {
+        if (frameStreamReader != null) {
+            frameStreamReader.setOnImageAvailableListener(reader -> {
             Image image = null;
             try {
                 image = reader.acquireLatestImage();
                 if (image == null)
                     return;
 
-                lastFrameStore.accept(image);
-                image = null;
+                // Drop early when throttled so we don't flood the IO queue
+                // with images that accept() would discard anyway.
+                if (!lastFrameStore.isFrameDue()) {
+                    image.close();
+                    image = null;
+                    return;
+                }
+
+                // Do the conversion/copy on the IO thread so the camera
+                // callback thread isn't blocked by multi-megapixel work.
+                final Image img = image;
+                (ioHandler != null ? ioHandler : backgroundHandler)
+                        .post(() -> lastFrameStore.accept(img));
+                image = null; // accept() owns and always closes the image now
             } catch (Exception e) {
                 if (image != null) {
                     try {
@@ -488,8 +490,8 @@ class Camera
                 }
                 Log.e(TAG, "onImageAvailable", e);
             }
-        }, backgroundHandler);
-
+            }, backgroundHandler);
+        }
 
         // Open the camera.
         CameraManager cameraManager = CameraUtils.getCameraManager(activity);
@@ -600,8 +602,12 @@ class Camera
         List<Surface> remainingSurfaces = new ArrayList<>(Arrays.asList(surfaces));
 
         if (frameStreamReader != null) {
-            previewRequestBuilder.addTarget(frameStreamReader.getSurface());
-            remainingSurfaces.add(frameStreamReader.getSurface());
+            // startCapture() already passes this surface; only add it explicitly
+            // when it wasn't provided, so it's never targeted twice.
+            if (!remainingSurfaces.contains(frameStreamReader.getSurface())) {
+                previewRequestBuilder.addTarget(frameStreamReader.getSurface());
+                remainingSurfaces.add(frameStreamReader.getSurface());
+            }
         }
 
         if (templateType != CameraDevice.TEMPLATE_PREVIEW) {
@@ -654,10 +660,6 @@ class Camera
                 previewRequestBuilder.set(CaptureRequest.CONTROL_AE_ANTIBANDING_MODE,
                         CaptureRequest.CONTROL_AE_ANTIBANDING_MODE_AUTO);
 
-
-                previewRequestBuilder.set(CaptureRequest.CONTROL_AE_TARGET_FPS_RANGE,
-                        new Range<>(15, 30));
-
                 refreshPreviewCaptureSession(
                         onSuccessCallback, (code, message) -> dartMessenger.sendCameraErrorEvent(message));
             }
@@ -701,7 +703,7 @@ class Camera
             }
             createCaptureSessionWithSessionConfig(configs, callback);
         } else {
-            // старая ветка без SessionConfiguration
+            // Legacy path without SessionConfiguration
             List<Surface> surfaceList = new ArrayList<>();
             surfaceList.add(flutterSurface);
             surfaceList.addAll(remainingSurfaces);
@@ -713,23 +715,11 @@ class Camera
     private void createCaptureSessionWithSessionConfig(
             List<OutputConfiguration> outputConfigs, CameraCaptureSession.StateCallback callback)
             throws CameraAccessException {
-
-        List<OutputConfiguration> configs = new ArrayList<>();
-        OutputConfiguration prevOut = new OutputConfiguration(
-                new Surface(flutterTexture.surfaceTexture()));
-   
-
-        configs.add(prevOut);
-
-        if (frameStreamReader != null) {
-            OutputConfiguration yuvOut = new OutputConfiguration(frameStreamReader.getSurface());
-            configs.add(yuvOut);
-        }
         cameraDevice.createCaptureSession(
                 new SessionConfiguration(
                         SessionConfiguration.SESSION_REGULAR,
-                        configs,
-                        Executors.newSingleThreadExecutor(),
+                        outputConfigs,
+                        sessionCallbackExecutor,
                         callback));
     }
 
@@ -784,7 +774,9 @@ class Camera
         // Add pictureImageReader surface to allow for still capture
         // during recording/image streaming.
         surfaces.add(pictureImageReader.getSurface());
-        surfaces.add(frameStreamReader.getSurface());
+        if (frameStreamReader != null) {
+            surfaces.add(frameStreamReader.getSurface());
+        }
 
         createCaptureSession(
                 CameraDevice.TEMPLATE_RECORD, successCallback, surfaces.toArray(new Surface[0]));
@@ -821,33 +813,6 @@ class Camera
         } else {
             runPrecaptureSequence();
         }
-    }
-
-    private void saveJpegFromNV21(byte[] nv21, int width, int height,
-            String outputPath, int rotationDegrees, int quality) throws IOException {
-        if (rotationDegrees == 0) {
-            YuvImage yuv = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
-            try (FileOutputStream fos = new FileOutputStream(outputPath)) {
-                Rect rect = new Rect(0, 0, width, height);
-                if (!yuv.compressToJpeg(rect, quality, fos)) {
-                    throw new IOException("compressToJpeg failed");
-                }
-            }
-            return;
-        }
-        saveJpegFromNV21WithRotation(nv21, width, height, outputPath, rotationDegrees, quality);
-    }
-
-    private void saveJpegFromNV21WithRotation(byte[] nv21, int width, int height,
-            String outputPath, int rotationDegrees, int quality) throws IOException {
-        YuvImage yuv = new YuvImage(nv21, ImageFormat.NV21, width, height, null);
-        try (FileOutputStream fos = new FileOutputStream(outputPath)) {
-            Rect rect = new Rect(0, 0, width, height);
-            if (!yuv.compressToJpeg(rect, quality, fos)) {
-                throw new IOException("compressToJpeg failed");
-            }
-        }
-
     }
 
     @SuppressWarnings("unchecked")
@@ -933,12 +898,22 @@ class Camera
 
 
     public void capturePreviewFrame(@NonNull Messages.Result<Map<String, Object>> result) {
-        Map<String, Object> map = lastFrameStore.getPreviewFrameMap(this.captureProps, true);
-        if (map == null) {
-            result.error(new Messages.FlutterError("no_frame", "No frame available", null));
-        } else {
-            result.success(map);
-        }
+        (ioHandler != null ? ioHandler : backgroundHandler).post(() -> {
+            try {
+                Map<String, Object> map = lastFrameStore.getPreviewFrameMap(this.captureProps, true);
+                if (map == null) {
+                    mainHandler.post(() -> result.error(
+                            new Messages.FlutterError("no_frame", "No frame available", null)));
+                } else {
+                    mainHandler.post(() -> result.success(map));
+                }
+            } catch (Throwable e) {
+                mainHandler.post(() -> result.error(new Messages.FlutterError(
+                        "capture_failed",
+                        e.getMessage() != null ? e.getMessage() : "error",
+                        null)));
+            }
+        });
     }
 
     public void capturePreviewFrameJpeg(@NonNull String outputPath, int rotationDegrees, int quality,
@@ -1000,7 +975,7 @@ class Camera
 
                 mainHandler.post(() -> result.success(outputPath));
             } catch (Throwable e) {
-                e.printStackTrace();
+                Log.e(TAG, "saveAsJpeg failed", e);
                 mainHandler.post(() -> result.error(new Messages.FlutterError(
                         "save_failed", e.getMessage() != null ? e.getMessage() : "error", null)));
             }
@@ -1022,14 +997,39 @@ class Camera
         }
     }
 
+    /**
+     * Frames posted to Dart but not yet acknowledged via
+     * {@link #receivedFrameStreamData()}. When the count exceeds
+     * {@link #MAX_PENDING_FRAME_CALLBACKS} new frames are dropped instead of
+     * piling up on the main looper (each carries a full NV21 copy).
+     */
+    private static final int MAX_PENDING_FRAME_CALLBACKS = 4;
+    private final AtomicInteger pendingFrameCallbacks = new AtomicInteger(0);
+
+    /** Called from Dart once a delivered frame has been consumed. */
+    public void receivedFrameStreamData() {
+        pendingFrameCallbacks.updateAndGet(v -> v > 0 ? v - 1 : 0);
+    }
+
     // Starts listening: store sink and send the latest frame once, keep stream open.
     public void startListenFrames(@NonNull EventChannel frameStreamChannel) {
+        pendingFrameCallbacks.set(0);
 
         lastFrameStore.setOnFrameListener(frameMap -> {
             final EventChannel.EventSink sink = frameStreamSink;
             if (sink == null) return;
+            if (pendingFrameCallbacks.incrementAndGet() > MAX_PENDING_FRAME_CALLBACKS) {
+                pendingFrameCallbacks.decrementAndGet();
+                return; // Dart side is behind; drop this frame.
+            }
             // deliver on main thread
-            mainHandler.post(() -> sink.success(frameMap));
+            mainHandler.post(() -> {
+                try {
+                    sink.success(frameMap);
+                } catch (Throwable t) {
+                    pendingFrameCallbacks.decrementAndGet();
+                }
+            });
         }, /*copyBytesForCallback=*/true);
 
         frameStreamChannel.setStreamHandler(new EventChannel.StreamHandler() {
@@ -1041,6 +1041,7 @@ class Camera
             @Override
             public void onCancel(Object arguments) {
                 frameStreamSink = null;
+                pendingFrameCallbacks.set(0);
             }
         });
     }
@@ -1048,6 +1049,7 @@ class Camera
     public void stopListenFrames() {
         lastFrameStore.clearOnFrameListener();
         frameStreamSink = null;
+        pendingFrameCallbacks.set(0);
     }
 
     /**
@@ -1083,7 +1085,7 @@ class Camera
                     previewRequestBuilder.build(), cameraCaptureCallback, backgroundHandler);
 
         } catch (CameraAccessException e) {
-            e.printStackTrace();
+            Log.e(TAG, "runPrecaptureSequence failed", e);
         }
     }
 
@@ -1142,11 +1144,6 @@ class Camera
         } catch (CameraAccessException e) {
             dartMessenger.error(flutterResult, "cameraAccess", e.getMessage(), null);
         }
-    }
-
-    @SuppressWarnings("deprecation")
-    private Display getDefaultDisplay() {
-        return activity.getWindowManager().getDefaultDisplay();
     }
 
     /**
@@ -1786,6 +1783,9 @@ class Camera
             mediaRecorder.release();
             mediaRecorder = null;
         }
+
+        lastFrameStore.close();
+        sessionCallbackExecutor.shutdown();
 
         stopBackgroundThread();
     }

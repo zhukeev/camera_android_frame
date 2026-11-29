@@ -666,6 +666,32 @@ class CameraApi {
     }
   }
 
+  /// Called by the Dart side of the plugin when it has received the last
+  /// frame sent on the frames stream.
+  ///
+  /// This is used to throttle sending frames across the channel.
+  Future<void> receivedFrameStreamData() async {
+    final String pigeonVar_channelName = 'dev.flutter.pigeon.camera_android_frame.CameraApi.receivedFrameStreamData$pigeonVar_messageChannelSuffix';
+    final BasicMessageChannel<Object?> pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final List<Object?>? pigeonVar_replyList =
+        await pigeonVar_channel.send(null) as List<Object?>?;
+    if (pigeonVar_replyList == null) {
+      throw _createConnectionError(pigeonVar_channelName);
+    } else if (pigeonVar_replyList.length > 1) {
+      throw PlatformException(
+        code: pigeonVar_replyList[0]! as String,
+        message: pigeonVar_replyList[1] as String?,
+        details: pigeonVar_replyList[2],
+      );
+    } else {
+      return;
+    }
+  }
+
   /// Starts recording a video on the camera with the given ID.
   Future<void> startVideoRecording(bool enableStream) async {
     final String pigeonVar_channelName = 'dev.flutter.pigeon.camera_android_frame.CameraApi.startVideoRecording$pigeonVar_messageChannelSuffix';
