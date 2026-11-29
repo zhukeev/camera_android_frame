@@ -104,6 +104,28 @@ class YuvWorkspace {
         return Nv21Result(dstOut, w, h)
     }
 
+    /**
+     * Convert a YUV_420_888 Image to NV21 directly into [dstNv21]
+     * (a caller-wrapped buffer, e.g. a direct ByteBuffer slot), reusing
+     * the cached I420 conversion buffer. The NV21 payload never touches
+     * the Java heap.
+     */
+    fun imageToNv21Into(image: android.media.Image, dstNv21: Nv21Buffer): Nv21Result {
+        val w = image.width
+        val h = image.height
+
+        if (convI420 == null || convW != w || convH != h) {
+            convI420?.close(); convNv21?.close()
+            convI420 = I420Buffer.allocate(w, h)
+            convNv21 = Nv21Buffer.allocate(w, h)
+            convW = w; convH = h
+        }
+
+        imageToI420Into(image, convI420!!)
+        convI420!!.convertTo(dstNv21)
+        return Nv21Result(ByteArray(0), w, h)
+    }
+
     /** Java-friendly getters used from LastFrameStore/Camera. */
     fun getRotatedWidth(): Int = rw
     fun getRotatedHeight(): Int = rh

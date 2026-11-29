@@ -4,6 +4,7 @@
 
 import 'dart:async';
 import 'dart:math';
+import 'dart:typed_data';
 
 import 'package:camera_platform_interface_frame/camera_platform_interface_frame.dart';
 import 'package:flutter/services.dart';
@@ -65,7 +66,8 @@ class AndroidCamera extends CameraPlatform {
       .where((CameraEvent event) => event.cameraId == cameraId);
 
   // The stream to receive frames from the native code.
-  StreamSubscription<dynamic>? _platformFramesStreamSubscription;
+  // (frames stream uses a BasicMessageChannel handler, not a
+  // StreamSubscription — see _startFramesStreamListener.)
 
   // The stream for vending frames to platform interface clients.
   StreamController<CameraImageData>? _framesStreamController;
@@ -256,8 +258,7 @@ class AndroidCamera extends CameraPlatform {
   @override
   Future<void> stopListenFrames() async {
     await _hostApi.stopListenFrames();
-    await _platformFramesStreamSubscription?.cancel();
-    _platformFramesStreamSubscription = null;
+    _frameBytesChannel.setMessageHandler(null);
     await _framesStreamController?.close();
     _framesStreamController = null;
   }
@@ -380,22 +381,54 @@ class AndroidCamera extends CameraPlatform {
         });
   }
 
+  /// Binary transport for the frames stream: Java sends a direct
+  /// ByteBuffer (header + NV21 payload) over BasicMessageChannel with
+  /// BinaryCodec — one engine memcpy per frame, no map marshal.
+  static const BasicMessageChannel<ByteData> _frameBytesChannel =
+      BasicMessageChannel<ByteData>(
+    'plugins.flutter.io/camera_android/frameBytes',
+    BinaryCodec(),
+  );
+
+  /// Header layout mirrors DirectFrameBus: seq u64 @0, w i32 @8,
+  /// h i32 @12, format i32 @16, payload_len i32 @20, ts u64 @24.
+  static const int _frameHeaderBytes = 64;
+
   void _startFramesStreamListener() {
-    const EventChannel framesEventChannel = EventChannel(
-      'plugins.flutter.io/camera_android/framesStream',
-    );
-    _platformFramesStreamSubscription = framesEventChannel
-        .receiveBroadcastStream()
-        .listen((dynamic imageData) {
-          try {
-            _hostApi.receivedFrameStreamData();
-          } on PlatformException catch (e) {
-            throw CameraException(e.code, e.message);
-          }
-          _framesStreamController!.add(
-            cameraImageFromPlatformData(imageData as Map<dynamic, dynamic>),
-          );
-        });
+    _frameBytesChannel.setMessageHandler((ByteData? data) {
+      if (data == null || data.lengthInBytes < _frameHeaderBytes) {
+        return Future<ByteData>.value(ByteData(0));
+      }
+      final int width = data.getInt32(8, Endian.little);
+      final int height = data.getInt32(12, Endian.little);
+      final int format = data.getInt32(16, Endian.little);
+      final int len = data.getInt32(20, Endian.little);
+      // View of the engine-owned ByteData — zero further copies.
+      final Uint8List bytes = data.buffer
+          .asUint8List(data.offsetInBytes + _frameHeaderBytes, len);
+      _framesStreamController?.add(
+        CameraImageData(
+          format: CameraImageFormat(ImageFormatGroup.nv21, raw: format),
+          height: height,
+          width: width,
+          planes: <CameraImagePlane>[
+            CameraImagePlane(
+              bytes: bytes,
+              bytesPerRow: width,
+              bytesPerPixel: 1,
+              width: width,
+              height: height,
+            ),
+          ],
+        ),
+      );
+      try {
+        _hostApi.receivedFrameStreamData();
+      } on PlatformException catch (e) {
+        throw CameraException(e.code, e.message);
+      }
+      return Future<ByteData>.value(ByteData(0));
+    });
   }
 
   FutureOr<void> _onFrameStreamCancel() async {
@@ -407,8 +440,7 @@ class AndroidCamera extends CameraPlatform {
 
   FutureOr<void> _onFramesStreamCancel() async {
     await _hostApi.stopListenFrames();
-    await _platformFramesStreamSubscription?.cancel();
-    _platformFramesStreamSubscription = null;
+    _frameBytesChannel.setMessageHandler(null);
     await _framesStreamController?.close();
     _framesStreamController = null;
   }
