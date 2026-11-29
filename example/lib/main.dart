@@ -11,7 +11,6 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:path_provider/path_provider.dart';
-import 'package:video_player/video_player.dart';
 
 /// Camera example home widget.
 class CameraExampleHome extends StatefulWidget {
@@ -49,9 +48,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   CameraController? controller;
   XFile? imageFile;
-  XFile? videoFile;
-  VideoPlayerController? videoController;
-  VoidCallback? videoPlayerListener;
+  bool _benchmarkRunning = false;
   bool enableAudio = true;
   double _minAvailableExposureOffset = 0.0;
   double _maxAvailableExposureOffset = 0.0;
@@ -128,9 +125,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
   @override
   Widget build(BuildContext context) {
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Camera example'),
-      ),
+      appBar: AppBar(title: const Text('Camera example')),
       body: Column(
         children: <Widget>[
           Expanded(
@@ -140,16 +135,14 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                 border: Border.all(
                   color:
                       controller != null && controller!.value.isRecordingVideo
-                          ? Colors.redAccent
-                          : Colors.grey,
+                      ? Colors.redAccent
+                      : Colors.grey,
                   width: 3.0,
                 ),
               ),
               child: Padding(
                 padding: const EdgeInsets.all(1.0),
-                child: Center(
-                  child: _cameraPreviewWidget(),
-                ),
+                child: Center(child: _cameraPreviewWidget()),
               ),
             ),
           ),
@@ -157,12 +150,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
           _modeControlRowWidget(),
           Padding(
             padding: const EdgeInsets.all(5.0),
-            child: Row(
-              children: <Widget>[
-                _cameraTogglesRowWidget(),
-                _thumbnailWidget(),
-              ],
-            ),
+            child: Row(children: <Widget>[_cameraTogglesRowWidget()]),
           ),
         ],
       ),
@@ -193,15 +181,16 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
         child: CameraPreview(
           controller!,
           child: LayoutBuilder(
-              builder: (BuildContext context, BoxConstraints constraints) {
-            return GestureDetector(
-              behavior: HitTestBehavior.opaque,
-              onScaleStart: _handleScaleStart,
-              onScaleUpdate: _handleScaleUpdate,
-              onTapDown: (TapDownDetails details) =>
-                  onViewFinderTap(details, constraints),
-            );
-          }),
+            builder: (BuildContext context, BoxConstraints constraints) {
+              return GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onScaleStart: _handleScaleStart,
+                onScaleUpdate: _handleScaleUpdate,
+                onTapDown: (TapDownDetails details) =>
+                    onViewFinderTap(details, constraints),
+              );
+            },
+          ),
         ),
       );
     }
@@ -217,52 +206,14 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
       return;
     }
 
-    _currentScale = (_baseScale * details.scale)
-        .clamp(_minAvailableZoom, _maxAvailableZoom);
+    _currentScale = (_baseScale * details.scale).clamp(
+      _minAvailableZoom,
+      _maxAvailableZoom,
+    );
 
-    await CameraPlatform.instance
-        .setZoomLevel(controller!.cameraId, _currentScale);
-  }
-
-  /// Display the thumbnail of the captured image or video.
-  Widget _thumbnailWidget() {
-    final VideoPlayerController? localVideoController = videoController;
-
-    return Expanded(
-      child: Align(
-        alignment: Alignment.centerRight,
-        child: Row(
-          mainAxisSize: MainAxisSize.min,
-          children: <Widget>[
-            if (localVideoController == null && imageFile == null)
-              Container()
-            else
-              SizedBox(
-                width: 64.0,
-                height: 64.0,
-                child: (localVideoController == null)
-                    ? (
-                        // The captured image on the web contains a network-accessible URL
-                        // pointing to a location within the browser. It may be displayed
-                        // either with Image.network or Image.memory after loading the image
-                        // bytes to memory.
-                        kIsWeb
-                            ? Image.network(imageFile!.path)
-                            : Image.file(File(imageFile!.path)))
-                    : Container(
-                        decoration: BoxDecoration(
-                            border: Border.all(color: Colors.pink)),
-                        child: Center(
-                          child: AspectRatio(
-                              aspectRatio:
-                                  localVideoController.value.aspectRatio,
-                              child: VideoPlayer(localVideoController)),
-                        ),
-                      ),
-              ),
-          ],
-        ),
-      ),
+    await CameraPlatform.instance.setZoomLevel(
+      controller!.cameraId,
+      _currentScale,
     );
   }
 
@@ -291,9 +242,10 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                     IconButton(
                       icon: const Icon(Icons.filter_center_focus),
                       color: Colors.blue,
-                      onPressed:
-                          controller != null ? onFocusModeButtonPressed : null,
-                    )
+                      onPressed: controller != null
+                          ? onFocusModeButtonPressed
+                          : null,
+                    ),
                   ]
                 : <Widget>[],
             IconButton(
@@ -302,9 +254,11 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
               onPressed: controller != null ? onAudioModeButtonPressed : null,
             ),
             IconButton(
-              icon: Icon(controller?.value.isCaptureOrientationLocked ?? false
-                  ? Icons.screen_lock_rotation
-                  : Icons.screen_rotation),
+              icon: Icon(
+                controller?.value.isCaptureOrientationLocked ?? false
+                    ? Icons.screen_lock_rotation
+                    : Icons.screen_rotation,
+              ),
               color: Colors.blue,
               onPressed: controller != null
                   ? onCaptureOrientationLockButtonPressed
@@ -387,9 +341,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
           color: Colors.grey.shade50,
           child: Column(
             children: <Widget>[
-              const Center(
-                child: Text('Exposure Mode'),
-              ),
+              const Center(child: Text('Exposure Mode')),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: <Widget>[
@@ -397,12 +349,14 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                     style: styleAuto,
                     onPressed: controller != null
                         ? () =>
-                            onSetExposureModeButtonPressed(ExposureMode.auto)
+                              onSetExposureModeButtonPressed(ExposureMode.auto)
                         : null,
                     onLongPress: () {
                       if (controller != null) {
-                        CameraPlatform.instance
-                            .setExposurePoint(controller!.cameraId, null);
+                        CameraPlatform.instance.setExposurePoint(
+                          controller!.cameraId,
+                          null,
+                        );
                         showInSnackBar('Resetting exposure point');
                       }
                     },
@@ -411,8 +365,9 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                   TextButton(
                     style: styleLocked,
                     onPressed: controller != null
-                        ? () =>
-                            onSetExposureModeButtonPressed(ExposureMode.locked)
+                        ? () => onSetExposureModeButtonPressed(
+                            ExposureMode.locked,
+                          )
                         : null,
                     child: const Text('LOCKED'),
                   ),
@@ -425,9 +380,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                   ),
                 ],
               ),
-              const Center(
-                child: Text('Exposure Offset'),
-              ),
+              const Center(child: Text('Exposure Offset')),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: <Widget>[
@@ -437,7 +390,8 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                     min: _minAvailableExposureOffset,
                     max: _maxAvailableExposureOffset,
                     label: _currentExposureOffset.toString(),
-                    onChanged: _minAvailableExposureOffset ==
+                    onChanged:
+                        _minAvailableExposureOffset ==
                             _maxAvailableExposureOffset
                         ? null
                         : setExposureOffset,
@@ -471,9 +425,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
           color: Colors.grey.shade50,
           child: Column(
             children: <Widget>[
-              const Center(
-                child: Text('Focus Mode'),
-              ),
+              const Center(child: Text('Focus Mode')),
               Row(
                 mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                 children: <Widget>[
@@ -484,8 +436,10 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                         : null,
                     onLongPress: () {
                       if (controller != null) {
-                        CameraPlatform.instance
-                            .setFocusPoint(controller!.cameraId, null);
+                        CameraPlatform.instance.setFocusPoint(
+                          controller!.cameraId,
+                          null,
+                        );
                       }
                       showInSnackBar('Resetting focus point');
                     },
@@ -517,53 +471,22 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
         IconButton(
           icon: const Icon(Icons.camera_alt),
           color: Colors.blue,
-          onPressed: cameraController != null &&
+          onPressed:
+              cameraController != null &&
                   cameraController.value.isInitialized &&
                   !cameraController.value.isRecordingVideo
               ? onTakePictureButtonPressed
               : null,
         ),
         IconButton(
-          icon: const Icon(Icons.videocam),
-          color: Colors.blue,
-          onPressed: cameraController != null &&
-                  cameraController.value.isInitialized &&
-                  !cameraController.value.isRecordingVideo
-              ? onVideoRecordButtonPressed
-              : null,
-        ),
-        IconButton(
-          icon: cameraController != null &&
-                  (!cameraController.value.isRecordingVideo ||
-                      cameraController.value.isRecordingPaused)
-              ? const Icon(Icons.play_arrow)
-              : const Icon(Icons.pause),
-          color: Colors.blue,
-          onPressed: cameraController != null &&
-                  cameraController.value.isInitialized &&
-                  cameraController.value.isRecordingVideo
-              ? cameraController.value.isRecordingPaused
-                  ? onResumeButtonPressed
-                  : onPauseButtonPressed
-              : null,
-        ),
-        IconButton(
-          icon: const Icon(Icons.stop),
-          color: Colors.red,
-          onPressed: cameraController != null &&
-                  cameraController.value.isInitialized &&
-                  cameraController.value.isRecordingVideo
-              ? onStopButtonPressed
-              : null,
-        ),
-        IconButton(
           icon: const Icon(Icons.pause_presentation),
           color:
               cameraController != null && cameraController.value.isPreviewPaused
-                  ? Colors.red
-                  : Colors.blue,
-          onPressed:
-              cameraController == null ? null : onPausePreviewButtonPressed,
+              ? Colors.red
+              : Colors.blue,
+          onPressed: cameraController == null
+              ? null
+              : onPausePreviewButtonPressed,
         ),
       ],
     );
@@ -571,7 +494,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
 
   /// Display a row of toggle to select the camera (or a message if no camera is available).
   Widget _cameraTogglesRowWidget() {
-    final List<Widget> toggles = <Widget>[];
+    final toggles = <Widget>[];
 
     void onChanged(CameraDescription? description) {
       if (description == null) {
@@ -593,23 +516,26 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
             width: 90.0,
             child: RadioListTile<CameraDescription>(
               title: Icon(getCameraLensIcon(cameraDescription.lensDirection)),
-              groupValue: controller?.description,
               value: cameraDescription,
-              onChanged: onChanged,
             ),
           ),
         );
       }
     }
 
-    return Row(children: toggles);
+    return RadioGroup<CameraDescription>(
+      groupValue: controller?.description,
+      onChanged: onChanged,
+      child: Row(children: toggles),
+    );
   }
 
   String timestamp() => DateTime.now().millisecondsSinceEpoch.toString();
 
   void showInSnackBar(String message) {
-    ScaffoldMessenger.of(context)
-        .showSnackBar(SnackBar(content: Text(message)));
+    ScaffoldMessenger.of(
+      context,
+    ).showSnackBar(SnackBar(content: Text(message)));
   }
 
   void onViewFinderTap(TapDownDetails details, BoxConstraints constraints) {
@@ -619,7 +545,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
 
     final CameraController cameraController = controller!;
 
-    final Point<double> point = Point<double>(
+    final point = Point<double>(
       details.localPosition.dx / constraints.maxWidth,
       details.localPosition.dy / constraints.maxHeight,
     );
@@ -636,13 +562,14 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
   }
 
   Future<void> _initializeCameraController(
-      CameraDescription cameraDescription) async {
-    final CameraController cameraController = CameraController(
+    CameraDescription cameraDescription,
+  ) async {
+    final cameraController = CameraController(
       cameraDescription,
       ResolutionPreset.veryHigh,
       enableAudio: enableAudio,
       imageFormatGroup: ImageFormatGroup.yuv420,
-      frameFps: 6,
+      frameFps: 30,
     );
 
     controller = cameraController;
@@ -663,10 +590,13 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
                 CameraPlatform.instance
                     .getMinExposureOffset(cameraController.cameraId)
                     .then(
-                        (double value) => _minAvailableExposureOffset = value),
+                      (double value) => _minAvailableExposureOffset = value,
+                    ),
                 CameraPlatform.instance
                     .getMaxExposureOffset(cameraController.cameraId)
-                    .then((double value) => _maxAvailableExposureOffset = value)
+                    .then(
+                      (double value) => _maxAvailableExposureOffset = value,
+                    ),
               ]
             : <Future<Object?>>[],
         CameraPlatform.instance
@@ -707,13 +637,95 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
     }
   }
 
+  Future<void> _runShotBenchmark() async {
+    const iters = 10;
+    final dir = await getTemporaryDirectory();
+    print('[shotbench] branch=${const String.fromEnvironment('BRANCH', defaultValue: 'dev')} '
+        'iters=$iters');
+    for (var i = 0; i < iters; i++) {
+      try {
+        final sw = Stopwatch()..start();
+        final frame = await controller!.capturePreviewFrame();
+        final pullUs = sw.elapsedMicroseconds;
+        sw.reset();
+        await controller!.saveAsJpeg(
+            frame, '${dir.path}/b$i.jpg', 90, 90);
+        final encUs = sw.elapsedMicroseconds;
+        sw.reset();
+        await controller!.capturePreviewFrameJpeg(
+            '${dir.path}/n$i.jpg', 0, 90);
+        final nativeUs = sw.elapsedMicroseconds;
+        print('[shotbench] pull=${pullUs}us encode=${encUs}us '
+            'nativeJpeg=${nativeUs}us ${frame.width}x${frame.height}');
+      } catch (e) {
+        print('[shotbench] iter $i failed: $e');
+      }
+    }
+    print('[shotbench] done');
+
+    // ZSL: takePicture normal pipeline vs software backend
+    // (speculated preview-frame JPEG, preview-res/no flash).
+    try {
+      final supported =
+          await controller!.isZeroShutterLagSupported(software: true);
+      // ZSL redirect requires flash off — the flash sequence needs
+      // precapture, which the fast path bypasses by definition.
+      await controller!.setFlashMode(FlashMode.off);
+      print('[zslbench] softwareSupported=$supported flash=off');
+      for (var i = 0; i < 2; i++) {
+        final sw = Stopwatch()..start();
+        await controller!.takePicture();
+        print('[zslbench] takePicture(normal)=${sw.elapsedMicroseconds}us');
+      }
+      await controller!.setZeroShutterLagEnabled(true, software: true);
+      // let the speculator encode a few frames before timing
+      await Future<void>.delayed(const Duration(milliseconds: 400));
+      for (var i = 0; i < 5; i++) {
+        final sw = Stopwatch()..start();
+        await controller!.takePicture();
+        print('[zslbench] takePicture(zsl)=${sw.elapsedMicroseconds}us');
+        await Future<void>.delayed(const Duration(milliseconds: 150));
+      }
+      await controller!.setZeroShutterLagEnabled(false, software: true);
+    } catch (e) {
+      print('[zslbench] failed: $e');
+    }
+
+    // Stream transport benchmark: time-to-first-frame + delivered
+    // count over 3s at frameFps=30. Measures what each branch
+    // actually changed (EventChannel vs BinaryCodec vs NativeCallable).
+    try {
+      final sw = Stopwatch()..start();
+      var firstUs = -1;
+      var count = 0;
+      await controller!.startFrameStream((frame) {
+        if (firstUs < 0) {
+          firstUs = sw.elapsedMicroseconds;
+          print('[streambench] firstFrame=${firstUs}us '
+              '${frame.width}x${frame.height}');
+        }
+        count++;
+      });
+      await Future<void>.delayed(const Duration(seconds: 3));
+      final elapsed = sw.elapsedMilliseconds;
+      await controller!.stopFrameStream();
+      print('[streambench] delivered=$count in ${elapsed}ms '
+          '(${(count * 1000.0 / elapsed).toStringAsFixed(1)} fps)');
+    } catch (e) {
+      print('[streambench] failed: $e');
+    }
+  }
+
   void onTakePictureButtonPressed() {
-    takePicture().then((XFile? file) {
+    if (_benchmarkRunning) return;
+    _benchmarkRunning = true;
+    _runShotBenchmark()
+        .then((_) => takePicture())
+        .whenComplete(() => _benchmarkRunning = false)
+        .then((XFile? file) {
       if (mounted) {
         setState(() {
           imageFile = file;
-          videoController?.dispose();
-          videoController = null;
         });
         if (file != null) {
           // showInSnackBar('Picture saved to ${file.path}');
@@ -769,7 +781,8 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
         } else {
           await cameraController.lockCaptureOrientation();
           showInSnackBar(
-              'Capture orientation locked to ${cameraController.value.lockedCaptureOrientation.toString().split('.').last}');
+            'Capture orientation locked to ${cameraController.value.lockedCaptureOrientation.toString().split('.').last}',
+          );
         }
       }
     } on CameraException catch (e) {
@@ -804,27 +817,6 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
     });
   }
 
-  void onVideoRecordButtonPressed() {
-    startVideoRecording().then((_) {
-      if (mounted) {
-        setState(() {});
-      }
-    });
-  }
-
-  void onStopButtonPressed() {
-    stopVideoRecording().then((XFile? file) {
-      if (mounted) {
-        setState(() {});
-      }
-      if (file != null) {
-        showInSnackBar('Video recorded to ${file.path}');
-        videoFile = file;
-        _startVideoPlayer();
-      }
-    });
-  }
-
   Future<void> onPausePreviewButtonPressed() async {
     final CameraController? cameraController = controller;
 
@@ -841,90 +833,6 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
 
     if (mounted) {
       setState(() {});
-    }
-  }
-
-  void onPauseButtonPressed() {
-    pauseVideoRecording().then((_) {
-      if (mounted) {
-        setState(() {});
-      }
-      showInSnackBar('Video recording paused');
-    });
-  }
-
-  void onResumeButtonPressed() {
-    resumeVideoRecording().then((_) {
-      if (mounted) {
-        setState(() {});
-      }
-      showInSnackBar('Video recording resumed');
-    });
-  }
-
-  Future<void> startVideoRecording() async {
-    final CameraController? cameraController = controller;
-
-    if (cameraController == null || !cameraController.value.isInitialized) {
-      showInSnackBar('Error: select a camera first.');
-      return;
-    }
-
-    if (cameraController.value.isRecordingVideo) {
-      // A recording is already started, do nothing.
-      return;
-    }
-
-    try {
-      await cameraController.startVideoRecording();
-    } on CameraException catch (e) {
-      _showCameraException(e);
-      return;
-    }
-  }
-
-  Future<XFile?> stopVideoRecording() async {
-    final CameraController? cameraController = controller;
-
-    if (cameraController == null || !cameraController.value.isRecordingVideo) {
-      return null;
-    }
-
-    try {
-      return cameraController.stopVideoRecording();
-    } on CameraException catch (e) {
-      _showCameraException(e);
-      return null;
-    }
-  }
-
-  Future<void> pauseVideoRecording() async {
-    final CameraController? cameraController = controller;
-
-    if (cameraController == null || !cameraController.value.isRecordingVideo) {
-      return;
-    }
-
-    try {
-      await cameraController.pauseVideoRecording();
-    } on CameraException catch (e) {
-      _showCameraException(e);
-      rethrow;
-    }
-  }
-
-  Future<void> resumeVideoRecording() async {
-    final CameraController? cameraController = controller;
-
-    if (cameraController == null || !cameraController.value.isRecordingVideo) {
-      return;
-    }
-
-    try {
-      await cameraController.resumeVideoRecording();
-    } on CameraException catch (e) {
-      _showCameraException(e);
-      rethrow;
     }
   }
 
@@ -983,37 +891,6 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
     }
   }
 
-  Future<void> _startVideoPlayer() async {
-    if (videoFile == null) {
-      return;
-    }
-
-    final VideoPlayerController vController = kIsWeb
-        ? VideoPlayerController.networkUrl(Uri.parse(videoFile!.path))
-        : VideoPlayerController.file(File(videoFile!.path));
-
-    videoPlayerListener = () {
-      if (videoController != null) {
-        // Refreshing the state to update video player with the correct ratio.
-        if (mounted) {
-          setState(() {});
-        }
-        videoController!.removeListener(videoPlayerListener!);
-      }
-    };
-    vController.addListener(videoPlayerListener!);
-    await vController.setLooping(true);
-    await vController.initialize();
-    await videoController?.dispose();
-    if (mounted) {
-      setState(() {
-        imageFile = null;
-        videoController = vController;
-      });
-    }
-    await vController.play();
-  }
-
   Future<XFile?> takePicture() async {
     final CameraController? cameraController = controller;
     if (cameraController == null || !cameraController.value.isInitialized) {
@@ -1028,23 +905,26 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
 
     try {
       // final XFile file = await cameraController.takePicture();
- 
+
       final file = XFile(
-          '${(await getTemporaryDirectory()).path}/${DateTime.now().millisecondsSinceEpoch}.jpg');
-          
+        '${(await getTemporaryDirectory()).path}/${DateTime.now().millisecondsSinceEpoch}.jpg',
+      );
+
       final sw = Stopwatch()..start();
       final frame = await cameraController.capturePreviewFrame();
 
       await cameraController.saveAsJpeg(frame, file.path, 90, 90);
       print(
-          'first frame took ${sw.elapsedMilliseconds} ms ${frame.width}x${frame.height}');
+        'first frame took ${sw.elapsedMilliseconds} ms ${frame.width}x${frame.height}',
+      );
 
       sw.reset();
 
       await cameraController.capturePreviewFrameJpeg(file.path, 0, 90);
 
       print(
-          'capturePreviewFrameJpeg took ${sw.elapsedMilliseconds} ms ${frame.width}x${frame.height}');
+        'capturePreviewFrameJpeg took ${sw.elapsedMilliseconds} ms ${frame.width}x${frame.height}',
+      );
 
       // DateTime lastTime = DateTime.now();
 
@@ -1079,9 +959,7 @@ class CameraApp extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    return const MaterialApp(
-      home: CameraExampleHome(),
-    );
+    return const MaterialApp(home: CameraExampleHome());
   }
 }
 

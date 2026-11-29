@@ -11,8 +11,11 @@ import android.os.Looper;
 import androidx.annotation.NonNull;
 import androidx.annotation.Nullable;
 import androidx.annotation.VisibleForTesting;
+import io.flutter.plugin.common.BasicMessageChannel;
+import io.flutter.plugin.common.BinaryCodec;
 import io.flutter.plugin.common.BinaryMessenger;
 import io.flutter.plugin.common.EventChannel;
+import java.nio.ByteBuffer;
 import io.flutter.plugins.camera.CameraPermissions.PermissionsRegistry;
 import io.flutter.plugins.camera.features.CameraFeatureFactoryImpl;
 import io.flutter.plugins.camera.features.Point;
@@ -31,7 +34,7 @@ final class CameraApiImpl implements Messages.CameraApi {
   private final PermissionsRegistry permissionsRegistry;
   private final TextureRegistry textureRegistry;
   private final EventChannel imageStreamChannel;
-  private final EventChannel framesStreamChannel;
+  private final BasicMessageChannel<ByteBuffer> frameBytesChannel;
   @VisibleForTesting @Nullable Camera camera;
 
   CameraApiImpl(
@@ -48,8 +51,9 @@ final class CameraApiImpl implements Messages.CameraApi {
 
     imageStreamChannel =
         new EventChannel(messenger, "plugins.flutter.io/camera_android/imageStream");
-    framesStreamChannel =
-        new EventChannel(messenger, "plugins.flutter.io/camera_android/framesStream");
+    frameBytesChannel =
+        new BasicMessageChannel<>(messenger, "plugins.flutter.io/camera_android/frameBytes",
+                BinaryCodec.INSTANCE);
     Messages.CameraApi.setUp(messenger, this);
   }
 
@@ -121,6 +125,15 @@ final class CameraApiImpl implements Messages.CameraApi {
     result.error(new Messages.FlutterError("error", exception.getMessage(), null));
   }
 
+  private void requireCamera() {
+    if (camera == null) {
+      throw new Messages.FlutterError(
+          "cameraNotFound",
+          "Camera not found. Please call the 'create' method before this call.",
+          null);
+    }
+  }
+
   @NonNull
   @Override
   public List<Messages.PlatformCameraDescription> getAvailableCameras() {
@@ -177,53 +190,97 @@ final class CameraApiImpl implements Messages.CameraApi {
 
   @Override
   public void takePicture(@NonNull Messages.Result<String> result) {
+    requireCamera();
     camera.takePicture(result);
   }
   @Override
   public  void capturePreviewFrame(@NonNull Messages.Result<Map<String, Object>> result) {
+    requireCamera();
     camera.capturePreviewFrame(result);
   }
   @Override
   public void capturePreviewFrameJpeg(@NonNull String outputPath, @NonNull Long rotation, @NonNull Long quality, @NonNull Messages.Result<String> result) {
+    requireCamera();
     camera.capturePreviewFrameJpeg(outputPath, rotation.intValue(), quality.intValue(),result);
   }
   @Override
   public void saveAsJpeg(@NonNull Map<String, Object> imageData, @NonNull String outputPath, @NonNull Long rotation,@NonNull Long quality, @NonNull Messages.Result<String> result){
+    requireCamera();
     camera.saveAsJpeg(imageData,outputPath,rotation.intValue(), quality.intValue(),result);
   }
   @Override
-  public void startListenFrames() {
-    camera.startListenFrames(framesStreamChannel );
-  }
-@Override
-  public void stopListenFrames() {
-    camera.stopListenFrames();
+  public List<Long> getFrameBusAddresses() {
+    requireCamera();
+    return camera.getFrameBusSlotAddresses();
   }
 
   @Override
-  public void startVideoRecording(@NonNull Boolean enableStream) {
-    camera.startVideoRecording(enableStream ? imageStreamChannel : null);
+  public void setFramePostCallback(@NonNull Long address) {
+    camera.setFramePostCallback(address);
+  }
+
+  @Override
+  public Boolean isZeroShutterLagSupported(@NonNull Long cameraId, @NonNull Boolean software) {
+    requireCamera();
+    return camera.isZeroShutterLagSupported(software);
+  }
+
+  @Override
+  public void setZeroShutterLagEnabled(
+      @NonNull Long cameraId, @NonNull Boolean enabled, @NonNull Boolean software) {
+    requireCamera();
+    camera.setZeroShutterLagEnabled(enabled, software);
+  }
+
+  @Override
+  public void startListenFrames() {
+    requireCamera();
+    camera.startListenFrames(frameBytesChannel);
+  }
+@Override
+  public void stopListenFrames() {
+    requireCamera();
+    camera.stopListenFrames();
+  }
+  @Override
+  public void receivedFrameStreamData(@NonNull Messages.VoidResult result) {
+    if (camera != null) {
+      camera.receivedFrameStreamData();
+    }
+    result.success();
+  }
+
+  @Override
+  public void startVideoRecording(
+      @NonNull Boolean enableStream, @Nullable String videoOutputPath) {
+    requireCamera();
+    camera.startVideoRecording(
+        enableStream ? imageStreamChannel : null, videoOutputPath);
   }
 
   @NonNull
   @Override
   public String stopVideoRecording() {
+    requireCamera();
     return camera.stopVideoRecording();
   }
 
   @Override
   public void pauseVideoRecording() {
+    requireCamera();
     camera.pauseVideoRecording();
   }
 
   @Override
   public void resumeVideoRecording() {
+    requireCamera();
     camera.resumeVideoRecording();
   }
 
   @Override
   public void setFlashMode(
       @NonNull Messages.PlatformFlashMode flashMode, @NonNull Messages.VoidResult result) {
+    requireCamera();
     FlashMode mode = CameraUtils.flashModeFromPigeon(flashMode);
     try {
       camera.setFlashMode(result, mode);
@@ -235,6 +292,7 @@ final class CameraApiImpl implements Messages.CameraApi {
   @Override
   public void setExposureMode(
       @NonNull Messages.PlatformExposureMode exposureMode, @NonNull Messages.VoidResult result) {
+    requireCamera();
     ExposureMode mode = CameraUtils.exposureModeFromPigeon(exposureMode);
     try {
       camera.setExposureMode(result, mode);
@@ -246,6 +304,7 @@ final class CameraApiImpl implements Messages.CameraApi {
   @Override
   public void setExposurePoint(
       @Nullable Messages.PlatformPoint point, @NonNull Messages.VoidResult result) {
+    requireCamera();
     try {
       camera.setExposurePoint(result, point == null ? null : new Point(point.getX(), point.getY()));
     } catch (Exception e) {
@@ -256,23 +315,27 @@ final class CameraApiImpl implements Messages.CameraApi {
   @NonNull
   @Override
   public Double getMinExposureOffset() {
+    requireCamera();
     return camera.getMinExposureOffset();
   }
 
   @NonNull
   @Override
   public Double getMaxExposureOffset() {
+    requireCamera();
     return camera.getMaxExposureOffset();
   }
 
   @NonNull
   @Override
   public Double getExposureOffsetStepSize() {
+    requireCamera();
     return camera.getExposureOffsetStepSize();
   }
 
   @Override
   public void setExposureOffset(@NonNull Double offset, @NonNull Messages.Result<Double> result) {
+    requireCamera();
     try {
       camera.setExposureOffset(result, offset);
     } catch (Exception e) {
@@ -282,12 +345,14 @@ final class CameraApiImpl implements Messages.CameraApi {
 
   @Override
   public void setFocusMode(@NonNull Messages.PlatformFocusMode focusMode) {
+    requireCamera();
     camera.setFocusMode(CameraUtils.focusModeFromPigeon(focusMode));
   }
 
   @Override
   public void setFocusPoint(
       @Nullable Messages.PlatformPoint point, @NonNull Messages.VoidResult result) {
+    requireCamera();
     try {
       camera.setFocusPoint(result, point == null ? null : new Point(point.getX(), point.getY()));
     } catch (Exception e) {
@@ -297,6 +362,7 @@ final class CameraApiImpl implements Messages.CameraApi {
 
   @Override
   public void startImageStream() {
+    requireCamera();
     try {
       camera.startPreviewWithImageStream(imageStreamChannel);
     } catch (CameraAccessException e) {
@@ -306,6 +372,7 @@ final class CameraApiImpl implements Messages.CameraApi {
 
   @Override
   public void stopImageStream() {
+    requireCamera();
     try {
       // Don't wait for start preview
       camera.startPreview(null);
@@ -317,36 +384,39 @@ final class CameraApiImpl implements Messages.CameraApi {
   @NonNull
   @Override
   public Double getMaxZoomLevel() {
-    assert camera != null;
+    requireCamera();
     return (double) camera.getMaxZoomLevel();
   }
 
   @NonNull
   @Override
   public Double getMinZoomLevel() {
-    assert camera != null;
+    requireCamera();
     return (double) camera.getMinZoomLevel();
   }
 
   @Override
   public void setZoomLevel(@NonNull Double zoom, @NonNull Messages.VoidResult result) {
-    assert camera != null;
+    requireCamera();
     camera.setZoomLevel(result, zoom.floatValue());
   }
 
   @Override
   public void lockCaptureOrientation(
       @NonNull Messages.PlatformDeviceOrientation platformOrientation) {
+    requireCamera();
     camera.lockCaptureOrientation(CameraUtils.orientationFromPigeon(platformOrientation));
   }
 
   @Override
   public void unlockCaptureOrientation() {
+    requireCamera();
     camera.unlockCaptureOrientation();
   }
 
   @Override
   public void pausePreview() {
+    requireCamera();
     try {
       camera.pausePreview();
     } catch (CameraAccessException e) {
@@ -356,17 +426,25 @@ final class CameraApiImpl implements Messages.CameraApi {
 
   @Override
   public void resumePreview() {
+    requireCamera();
     camera.resumePreview();
   }
 
   @Override
   public void setDescriptionWhileRecording(@NonNull String cameraName) {
+    requireCamera();
     try {
       camera.setDescriptionWhileRecording(
           new CameraPropertiesImpl(cameraName, CameraUtils.getCameraManager(activity)));
     } catch (CameraAccessException e) {
       throw new Messages.FlutterError("CameraAccessException", e.getMessage(), null);
     }
+  }
+
+  @Override
+  public void setJpegImageQuality(@NonNull Long quality) {
+    requireCamera();
+    camera.setJpegImageQuality(quality);
   }
 
   @Override

@@ -11,7 +11,6 @@ import 'package:pigeon/pigeon.dart';
     copyrightHeader: 'pigeons/copyright.txt',
   ),
 )
-
 /// Pigeon equivalent of [CameraLensDirection].
 enum PlatformCameraLensDirection { front, back, external }
 
@@ -144,8 +143,34 @@ abstract class CameraApi {
 
   /// Save a preview frame to the given path.
   @async
-  String saveAsJpeg(Map<String, Object> imageData, String outputPath,
-      int rotation, int quality);
+  String saveAsJpeg(
+    Map<String, Object> imageData,
+    String outputPath,
+    int rotation,
+    int quality,
+  );
+
+  /// Base addresses of the DirectFrameBus slots for the hybrid FFI
+  /// path — read once at attach, indexed by the slot the producer
+  /// posts. Empty when the hybrid native library is unavailable.
+  List<int> getFrameBusAddresses();
+
+  /// Registers a Dart NativeCallable listener pointer that the
+  /// producer invokes with each committed (seq, slot) — replaces the
+  /// frameBytes channel with a direct native→Dart call. Pass 0 to
+  /// clear and fall back to the channel.
+  void setFramePostCallback(int address);
+
+  /// Whether zero-shutter-lag is available. [software] selects the
+  /// preview-frame backend (speculative encode of the freshest
+  /// buffered frame); `false` means the HAL/reprocessing backend,
+  /// which this plugin does not support.
+  bool isZeroShutterLagSupported(int cameraId, bool software);
+
+  /// Enables software ZSL: gates the speculative JPEG encode and the
+  /// takePicture redirect. `software: false` clears the flag and logs
+  /// unsupported (no HAL backend).
+  void setZeroShutterLagEnabled(int cameraId, bool enabled, bool software);
 
   /// Start listening for preview frames
   void startListenFrames();
@@ -153,8 +178,15 @@ abstract class CameraApi {
   /// Stop listening for preview frames
   void stopListenFrames();
 
+  /// Called by the Dart side of the plugin when it has received the last
+  /// frame sent on the frames stream.
+  ///
+  /// This is used to throttle sending frames across the channel.
+  @async
+  void receivedFrameStreamData();
+
   /// Starts recording a video on the camera with the given ID.
-  void startVideoRecording(bool enableStream);
+  void startVideoRecording(bool enableStream, {String? videoOutputPath});
 
   /// Ends video recording on the camera with the given ID and returns the path
   /// to the resulting file.
@@ -229,6 +261,9 @@ abstract class CameraApi {
   ///
   /// This should be called only while video recording is active.
   void setDescriptionWhileRecording(String description);
+
+  /// Sets the JPEG compression quality for still image capture.
+  void setJpegImageQuality(int quality);
 }
 
 /// Handles calls from native side to Dart that are not camera-specific.

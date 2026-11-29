@@ -1,3 +1,51 @@
+## 0.11.0
+
+- **Software zero-shutter-lag** (`software: true` on the ZSL APIs, requires
+  `camera_platform_interface_frame` ^2.16.0): `takePicture` serves the
+  freshest speculatively-encoded preview frame — **~1.9 ms vs ~1.3 s**
+  on-device (A256E profile). Preview-resolution output, no AF/AE
+  precapture, no EXIF; skipped when flash may fire. `software: false` →
+  unsupported/no-op (no HAL ZSL backend on camera2). Gated consumption
+  only — flag off pays zero encode cost; `frameFps` remains the idle
+  throttle.
+- **Speculative JPEG encode** in `LastFrameStore` (gated by the ZSL flag):
+  every accepted frame is encoded on a background thread at predicted
+  `takePicture` params; `writeJpeg`/`capturePreviewFrameJpeg` hits serve
+  a file write (~1.4 ms) on a `(frameId, rotation, quality)` match.
+- **Hybrid frame transport**: Java-owned direct-buffer slot bus +
+  `NativeCallable(seq, slot)` delivery + Dart FFI seqlock reads —
+  zero-copy stream at ~7 µs/frame read side vs ~1.3 ms codec marshal.
+  Falls back to the `BinaryCodec` channel when the native lib is absent.
+- **Direct-buffer channel transport**: `BasicMessageChannel` +
+  `BinaryCodec` over Java-owned direct `ByteBuffer` slots — one engine
+  memcpy per frame, no C/FFI required.
+- **Fix: `takePicture` no longer crashes** — `startRegularPreview` now
+  passes `pictureImageReader` as a session output (previously dropped
+  when `frameStreamReader` was added, so the still-capture request hit
+  "unconfigured Input/Output Surface" on every preview session).
+- On-device (A256E, indoor, 720p): all transports deliver 100% of
+  produced frames at the ~8 fps production ceiling — the transport
+  choice affects copies/CPU, not delivered fps at real rates.
+
+## 0.10.26
+
+- Synced with upstream `camera_android` 0.10.13:
+  - `setJpegImageQuality` / `JpegQualityFeature` (0.10.11)
+  - Groovy → Kotlin DSL build files (0.10.10+16), AGP in `settings.gradle.kts`
+  - Pigeon 26 regeneration (`Messages.java`, `messages.g.dart`)
+  - custom `videoOutputPath` for recording (0.10.12)
+  - `stopVideoRecording` returns the video path via a dedicated
+    `videoCaptureFile` so `takePicture` during recording no longer clobbers
+    it (0.10.13)
+  - precapture/AF trigger reset via `createTriggerResetCallback`
+  - minSdk 24; dropped `SdkCapabilityChecker.supportsVideoPause` guard
+- Fork-specific build config retained: `io.github.crow-misia.libyuv`
+  dependency, Kotlin plugin, NDK pin, `-Xlint:-classfile` (no `-Werror`).
+- Unit-test workers pinned to Java 21 (Robolectric SDK 36 sandboxes) while
+  the compile toolchain stays on 17.
+- Fork env constraints kept at existing minimums; upstream's
+  Flutter 3.41/Dart 3.11 minimums are not required by the ported code.
+
 ## 0.10.25
 
 - feat: add dedicated IO handler for improved file operations
