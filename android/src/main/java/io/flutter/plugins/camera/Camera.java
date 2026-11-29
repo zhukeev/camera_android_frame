@@ -1027,11 +1027,37 @@ class Camera
         pendingFrameCallbacks.updateAndGet(v -> v > 0 ? v - 1 : 0);
     }
 
+    /**
+     * Dart NativeCallable listener pointer posted with each committed
+     * ring seq; 0 = use the framesStream EventChannel instead.
+     */
+    private volatile long framePostCallbackAddr = 0L;
+
+    public void setFramePostCallback(long address) {
+        framePostCallbackAddr = address;
+    }
+
     // Starts listening: store sink and send the latest frame once, keep stream open.
     public void startListenFrames(@NonNull EventChannel frameStreamChannel) {
         pendingFrameCallbacks.set(0);
 
         lastFrameStore.setOnFrameListener(frameMap -> {
+            // Fast path: post the committed seq straight into Dart via
+            // NativeCallable — no channel marshal, no main-thread hop
+            // (NativeCallable does the isolate hop itself).
+            final long cb = framePostCallbackAddr;
+            final FrameRingJni ring = frameRing;
+            if (cb != 0L && ring != null) {
+                final Object seq = frameMap.get("nativeSeq");
+                if (seq instanceof Number) {
+                    if (pendingFrameCallbacks.incrementAndGet() > MAX_PENDING_FRAME_CALLBACKS) {
+                        pendingFrameCallbacks.decrementAndGet();
+                        return; // Dart side is behind; drop this frame.
+                    }
+                    ring.postFrame(cb, ((Number) seq).longValue());
+                    return;
+                }
+            }
             final EventChannel.EventSink sink = frameStreamSink;
             if (sink == null) return;
             if (pendingFrameCallbacks.incrementAndGet() > MAX_PENDING_FRAME_CALLBACKS) {

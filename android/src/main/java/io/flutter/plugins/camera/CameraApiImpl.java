@@ -195,6 +195,11 @@ final class CameraApiImpl implements Messages.CameraApi {
   }
 
   @Override
+  public void setFramePostCallback(@NonNull Long address) {
+    camera.setFramePostCallback(address);
+  }
+
+  @Override
   public void capturePreviewFrame(@NonNull Messages.Result<Map<String, Object>> result) {
     requireCamera();
     camera.capturePreviewFrame(result);

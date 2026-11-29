@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:math';
 
 import 'package:camera_platform_interface_frame/camera_platform_interface_frame.dart';
@@ -96,14 +97,27 @@ class AndroidCamera extends CameraPlatform {
   /// native ring slot — zero copies across the FFI boundary.
   CameraImageData? _nativeFrameImage(Map<dynamic, dynamic> map) {
     final Object? seq = map['nativeSeq'];
-    final FrameRing? ring = _frameRing;
-    if (seq is! int || ring == null) return null;
-    final FrameRingView? view = ring.acquire(
-      seq,
-      map['width'] as int,
-      map['height'] as int,
-      (map['format'] as num).toInt(),
+    if (seq is! int) return null;
+    final CameraImageData? image = _nativeFrameFromSeq(seq);
+    if (image == null) return null;
+    return CameraImageData(
+      format: image.format,
+      height: image.height,
+      width: image.width,
+      planes: image.planes,
+      lensAperture: (map['lensAperture'] as num?)?.toDouble(),
+      sensorExposureTime: (map['sensorExposureTime'] as num?)?.toInt(),
+      sensorSensitivity: (map['sensorSensitivity'] as num?)?.toDouble(),
     );
+  }
+
+  /// Acquires ring sequence [seq] and wraps it as a [CameraImageData],
+  /// releasing the previously held view first. Returns null when the
+  /// frame was overwritten before we could acquire it.
+  CameraImageData? _nativeFrameFromSeq(int seq) {
+    final FrameRing? ring = _frameRing;
+    if (ring == null) return null;
+    final FrameRingView? view = ring.acquire(seq);
     if (view == null) return null;
     final FrameRingView? prev = _heldFrame;
     _heldFrame = view;
@@ -121,10 +135,28 @@ class AndroidCamera extends CameraPlatform {
           height: view.height,
         ),
       ],
-      lensAperture: (map['lensAperture'] as num?)?.toDouble(),
-      sensorExposureTime: (map['sensorExposureTime'] as num?)?.toInt(),
-      sensorSensitivity: (map['sensorSensitivity'] as num?)?.toDouble(),
     );
+  }
+
+  /// NativeCallable posting frame seqs straight into this isolate's
+  /// event loop — replaces the framesStream EventChannel when the
+  /// platform supports it.
+  NativeCallable<Void Function(Uint64)>? _framePostCallback;
+  bool _useNativeFrameCallback = false;
+
+  /// Invoked by the producer thread (via JNI) with each committed ring
+  /// sequence. Runs on this isolate's event loop.
+  void _onNativeFrameSeq(int seq) {
+    final CameraImageData? image = _nativeFrameFromSeq(seq);
+    if (image != null) {
+      _framesStreamController?.add(image);
+    }
+    // Same backpressure ack the EventChannel path uses.
+    try {
+      _hostApi.receivedFrameStreamData();
+    } on Object {
+      // Best-effort ack; dropping a frame is recoverable.
+    }
   }
 
   @override
@@ -308,8 +340,12 @@ class AndroidCamera extends CameraPlatform {
   Future<void> startListenFrames({
     void Function(CameraImageData image)? frameCallback,
   }) async {
+    await _ensureFrameRing();
+    _installFramePostCallback();
     await _hostApi.startListenFrames();
-    _startFramesStreamListener();
+    if (!_useNativeFrameCallback) {
+      _startFramesStreamListener();
+    }
     _installFramesStreamController();
     if (frameCallback != null) {
       _framesStreamController!.stream.listen(frameCallback);
@@ -318,6 +354,14 @@ class AndroidCamera extends CameraPlatform {
 
   @override
   Future<void> stopListenFrames() async {
+    if (_useNativeFrameCallback) {
+      try {
+        await _hostApi.setFramePostCallback(0);
+      } on Object {
+        // Camera may already be gone.
+      }
+      _useNativeFrameCallback = false;
+    }
     await _hostApi.stopListenFrames();
     await _platformFramesStreamSubscription?.cancel();
     _platformFramesStreamSubscription = null;
@@ -427,8 +471,28 @@ class AndroidCamera extends CameraPlatform {
 
   Future<void> _startFramesStream() async {
     await _ensureFrameRing();
+    _installFramePostCallback();
     await _hostApi.startListenFrames();
-    _startFramesStreamListener();
+    if (!_useNativeFrameCallback) {
+      _startFramesStreamListener();
+    }
+  }
+
+  /// Registers a NativeCallable so the producer can post ring seqs
+  /// straight to this isolate — bypassing the framesStream EventChannel.
+  /// Falls back to the EventChannel when the platform can't do it.
+  void _installFramePostCallback() {
+    _useNativeFrameCallback = false;
+    if (_frameRing == null) return;
+    try {
+      _framePostCallback ??=
+          NativeCallable<Void Function(Uint64)>.listener(_onNativeFrameSeq);
+      _hostApi.setFramePostCallback(
+          _framePostCallback!.nativeFunction.address);
+      _useNativeFrameCallback = true;
+    } on Object {
+      _useNativeFrameCallback = false;
+    }
   }
 
   void _startStreamListener() {
@@ -480,6 +544,14 @@ class AndroidCamera extends CameraPlatform {
   }
 
   FutureOr<void> _onFramesStreamCancel() async {
+    if (_useNativeFrameCallback) {
+      try {
+        await _hostApi.setFramePostCallback(0);
+      } on Object {
+        // Camera may already be gone.
+      }
+      _useNativeFrameCallback = false;
+    }
     final FrameRingView? held = _heldFrame;
     _heldFrame = null;
     if (held != null) _frameRing?.release(held);

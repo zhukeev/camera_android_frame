@@ -63,6 +63,15 @@ Java_io_flutter_plugins_camera_media_FrameRingJni_nativeDropped(
   return (jlong)frame_ring_dropped((FrameRing*)(uintptr_t)handle);
 }
 
+JNIEXPORT void JNICALL
+Java_io_flutter_plugins_camera_media_FrameRingJni_nativePostFrame(
+    JNIEnv* env, jclass clazz, jlong fn_addr, jlong seq) {
+  // fn_addr is a Dart NativeCallable listener pointer; invoking it
+  // posts to the isolate's event loop. Called on the camera thread.
+  void (*post)(uint64_t) = (void (*)(uint64_t))(uintptr_t)fn_addr;
+  post((uint64_t)seq);
+}
+
 JNIEXPORT jbyteArray JNICALL
 Java_io_flutter_plugins_camera_media_FrameRingJni_nativeSnapshot(
     JNIEnv* env, jclass clazz, jlong handle, jlong seq) {

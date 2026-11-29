@@ -124,16 +124,17 @@ final class FrameRing {
 
   /// Acquires a specific committed sequence. Returns null when the frame
   /// was already overwritten by the producer.
-  FrameRingView? acquire(int seq, int width, int height, int format) {
+  FrameRingView? acquire(int seq) {
     if (_acquire(_ring, seq) == 0) return null;
+    final info = _lastInfo(_ring);
     final payload = _readPayload(_ring, seq);
     final len = _readLen(_ring, seq);
-    if (payload.address == 0 || len <= 0) {
+    if (info.address == 0 || payload.address == 0 || len <= 0) {
       _release(_ring, seq);
       return null;
     }
-    return FrameRingView._(
-        seq, width, height, format, 0, payload, len);
+    return FrameRingView._(seq, info.ref.width, info.ref.height,
+        info.ref.format, info.ref.timestampNs, payload, len);
   }
 
   /// Acquires the newest committed frame, or null when none is pending.

@@ -1127,6 +1127,13 @@ public class Messages {
      */
     @NonNull 
     Long getFrameRingAddress();
+    /**
+     * Registers a Dart NativeCallable listener function pointer that the
+     * producer invokes with each committed ring sequence — replaces the
+     * framesStream EventChannel light event with a direct native→Dart
+     * call. Pass 0 to clear.
+     */
+    void setFramePostCallback(@NonNull Long address);
     /** Start listening for preview frames */
     void startListenFrames();
     /** Stop listening for preview frames */
@@ -1484,6 +1491,29 @@ public class Messages {
                 try {
                   Long output = api.getFrameRingAddress();
                   wrapped.add(0, output);
+                }
+ catch (Throwable exception) {
+                  wrapped = wrapError(exception);
+                }
+                reply.reply(wrapped);
+              });
+        } else {
+          channel.setMessageHandler(null);
+        }
+      }
+      {
+        BasicMessageChannel<Object> channel =
+            new BasicMessageChannel<>(
+                binaryMessenger, "dev.flutter.pigeon.camera_android_frame.CameraApi.setFramePostCallback" + messageChannelSuffix, getCodec());
+        if (api != null) {
+          channel.setMessageHandler(
+              (message, reply) -> {
+                ArrayList<Object> wrapped = new ArrayList<>();
+                ArrayList<Object> args = (ArrayList<Object>) message;
+                Long addressArg = (Long) args.get(0);
+                try {
+                  api.setFramePostCallback(addressArg);
+                  wrapped.add(0, null);
                 }
  catch (Throwable exception) {
                   wrapped = wrapError(exception);

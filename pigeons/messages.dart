@@ -156,6 +156,12 @@ abstract class CameraApi {
   /// same ring via FFI (see android/src/main/cpp/frame_ring.c).
   int getFrameRingAddress();
 
+  /// Registers a Dart NativeCallable listener function pointer that the
+  /// producer invokes with each committed ring sequence — replaces the
+  /// framesStream EventChannel light event with a direct native→Dart
+  /// call. Pass 0 to clear.
+  void setFramePostCallback(int address);
+
   /// Start listening for preview frames
   void startListenFrames();
 

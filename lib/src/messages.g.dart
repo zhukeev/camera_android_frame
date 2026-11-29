@@ -755,6 +755,28 @@ class CameraApi {
     return pigeonVar_replyValue! as int;
   }
 
+  /// Registers a Dart NativeCallable listener function pointer that the
+  /// producer invokes with each committed ring sequence — replaces the
+  /// framesStream EventChannel light event with a direct native→Dart
+  /// call. Pass 0 to clear.
+  Future<void> setFramePostCallback(int address) async {
+    final pigeonVar_channelName = 'dev.flutter.pigeon.camera_android_frame.CameraApi.setFramePostCallback$pigeonVar_messageChannelSuffix';
+    final pigeonVar_channel = BasicMessageChannel<Object?>(
+      pigeonVar_channelName,
+      pigeonChannelCodec,
+      binaryMessenger: pigeonVar_binaryMessenger,
+    );
+    final Future<Object?> pigeonVar_sendFuture = pigeonVar_channel.send(<Object?>[address]);
+    final pigeonVar_replyList = await pigeonVar_sendFuture as List<Object?>?;
+
+    _extractReplyValueOrThrow(
+        pigeonVar_replyList,
+        pigeonVar_channelName,
+        isNullValid: true,
+    )
+    ;
+  }
+
   /// Start listening for preview frames
   Future<void> startListenFrames() async {
     final pigeonVar_channelName = 'dev.flutter.pigeon.camera_android_frame.CameraApi.startListenFrames$pigeonVar_messageChannelSuffix';

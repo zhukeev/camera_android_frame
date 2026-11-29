@@ -154,6 +154,7 @@ uint64_t frame_ring_acquire(FrameRing* ring, uint64_t seq) {
     FrameRingSlot* s = &ring->slots[i];
     if (s->info.seq == seq && s->state == 2) {
       s->state = 3;
+      ring->last_info = s->info;
       out = seq;
       break;
     }

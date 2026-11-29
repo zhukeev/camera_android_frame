@@ -75,12 +75,12 @@ void main() {
       final ring = FrameRing.attach(ringPtr.address, libraryPath: libPath);
       expect(ring, isNotNull);
 
-      void produce(int i) {
+      int produce(int i) {
         final slot = acqWrite(ringPtr);
         expect(slot, isNonNegative);
         final view = slotPay(ringPtr, slot).asTypedList(nv21Len);
         view.fillRange(0, nv21Len, i & 0xFF); // NV21 payload
-        commit(ringPtr, slot, w, h, 1, i, nv21Len);
+        return commit(ringPtr, slot, w, h, 1, i, nv21Len);
       }
 
       // ---- new path: light event marshal + FFI acquire + zero-copy
@@ -94,14 +94,27 @@ void main() {
         // The light {nativeSeq, w, h} event still crosses the channel.
         final ev = codec.decodeMessage(codec.encodeMessage(
             {'nativeSeq': i + 1, 'width': w, 'height': h, 'format': 17})!);
-        final v = ring!.acquire(
-            (ev as Map)['nativeSeq'] as int, w, h, 17)!;
+        final v = ring!.acquire((ev as Map)['nativeSeq'] as int)!;
         // Touch the payload the way a consumer would (e.g. scan a byte).
         final _ = v.bytes[v.length - 1];
         ring.release(v);
         sw.stop();
       }
       final ffiUs = sw.elapsedMicroseconds / frames;
+
+      // ---- newest path: NativeCallable posts the seq via a function
+      // pointer — no channel marshal at all; only the FFI
+      // acquire/read/release remains.
+      sw = Stopwatch();
+      for (var i = 0; i < frames; i++) {
+        final seq = produce(i);
+        sw.start();
+        final v = ring!.acquire(seq)!;
+        final _ = v.bytes[v.length - 1];
+        ring.release(v);
+        sw.stop();
+      }
+      final callbackUs = sw.elapsedMicroseconds / frames;
 
       // ---- old path: codec marshal of the full frame map (Dart-side
       // cost only — the Java-side Arrays.copyOf + JNI marshal are extra).
@@ -137,14 +150,18 @@ void main() {
       print(
         'NV21 ${w}x$h (${(nv21Len / 1048576).toStringAsFixed(1)} MB), '
         '$frames frames:\n'
-        '  FFI ring (acquire+view+release): '
+        '  EventChannel light event + FFI:  '
         '${ffiUs.toStringAsFixed(1)} us/frame\n'
+        '  NativeCallable + FFI (no marshal): '
+        '${callbackUs.toStringAsFixed(1)} us/frame\n'
         '  Channel marshal (encode+decode): '
         '${marshalUs.toStringAsFixed(1)} us/frame\n'
-        '  speedup: ${(marshalUs / ffiUs).toStringAsFixed(1)}x',
+        '  speedup vs marshal: ${(marshalUs / ffiUs).toStringAsFixed(1)}x '
+        '/ ${(marshalUs / callbackUs).toStringAsFixed(1)}x',
       );
 
-      expect(ring!.committedFrames, frames);
+      expect(ring!.committedFrames, frames * 2);
+      expect(callbackUs < ffiUs, isTrue);
       expect(ffiUs < marshalUs, isTrue);
     });
 

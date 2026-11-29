@@ -85,6 +85,9 @@ class FrameRingJni private constructor(
         private external fun nativeSnapshot(handle: Long, seq: Long): ByteArray?
 
         @JvmStatic
+        private external fun nativePostFrame(fnAddr: Long, seq: Long)
+
+        @JvmStatic
         private external fun nativeCommitted(handle: Long): Long
 
         @JvmStatic
@@ -144,6 +147,13 @@ class FrameRingJni private constructor(
 
     /** Java-side copy of a committed frame (JPEG encode path only). */
     fun snapshot(seq: Long): ByteArray? = nativeSnapshot(address, seq)
+
+    /**
+     * Posts a committed sequence directly to Dart via a registered
+     * NativeCallable listener pointer — replaces the EventChannel
+     * light event for zero-marshal delivery.
+     */
+    fun postFrame(fnAddr: Long, seq: Long) = nativePostFrame(fnAddr, seq)
 
     fun committedFrames(): Long = nativeCommitted(address)
 
