@@ -10,9 +10,13 @@ import io.github.crow_misia.libyuv.Nv21Buffer;
 
 import androidx.annotation.Nullable;
 
+import java.io.ByteArrayOutputStream;
 import java.io.FileOutputStream;
 import java.io.IOException;
 import java.util.*;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 public final class LastFrameStore {
     private static final String TAG = "LastFrameStore";
@@ -53,6 +57,64 @@ public final class LastFrameStore {
 
     // Latest frame published for cross-thread reads
     private volatile Nv21Frame last;
+
+    // ---- Speculative JPEG: encode each accepted frame in the
+    // background so capturePreviewFrameJpeg(rotation=0, quality=90)
+    // becomes a file write instead of an encode (~6ms -> <1ms).
+    private static final class SpecJpeg {
+        final byte[] jpeg;
+        /** Frame identity: busSeq for bus frames, tsNs for heap frames. */
+        final long frameId;
+        SpecJpeg(byte[] jpeg, long frameId) { this.jpeg = jpeg; this.frameId = frameId; }
+    }
+    private static final int SPEC_QUALITY = 90;
+    private final ExecutorService jpegExec = Executors.newSingleThreadExecutor(r -> {
+        Thread t = new Thread(r, "last-frame-jpeg");
+        t.setDaemon(true);
+        return t;
+    });
+    private final AtomicBoolean jpegTaskPending = new AtomicBoolean();
+    private volatile SpecJpeg specJpeg;
+
+    private static long frameIdOf(Nv21Frame f) {
+        return f.busSeq > 0 ? f.busSeq : f.tsNs;
+    }
+
+    private void maybeSpeculateJpeg() {
+        if (!jpegTaskPending.compareAndSet(false, true)) return;
+        try {
+            jpegExec.execute(() -> {
+                try {
+                    final Nv21Frame f = last;
+                    if (f == null) return;
+                    byte[] nv21 = f.nv21;
+                    if (nv21 == null) {
+                        final DirectFrameBus bus = directBus;
+                        if (bus == null) return;
+                        nv21 = bus.copyOut(f.busSeq);
+                        if (nv21 == null) return;
+                    }
+                    final ByteArrayOutputStream bos =
+                            new ByteArrayOutputStream(nv21.length / 4);
+                    final YuvImage yuv = new YuvImage(
+                            nv21, ImageFormat.NV21, f.width, f.height, null);
+                    if (yuv.compressToJpeg(
+                            new Rect(0, 0, f.width, f.height), SPEC_QUALITY,
+                            bos)) {
+                        specJpeg =
+                                new SpecJpeg(bos.toByteArray(), frameIdOf(f));
+                    }
+                } catch (Throwable t) {
+                    Log.w(TAG, "speculative jpeg encode failed", t);
+                } finally {
+                    jpegTaskPending.set(false);
+                }
+            });
+        } catch (Throwable rejected) {
+            // Executor already shut down (camera closed).
+            jpegTaskPending.set(false);
+        }
+    }
 
     /** Sink invoked with a send-ready direct ByteBuffer for every accepted bus frame. */
     public static interface DirectFrameSink {
@@ -173,6 +235,7 @@ public final class LastFrameStore {
                 lastAcceptTsNs = now;
             }
 
+            maybeSpeculateJpeg();
             fireListener();
             return true;
         } catch (Throwable t) {
@@ -224,6 +287,19 @@ public final class LastFrameStore {
     public String writeJpeg(String outputPath, int rotationDegrees, int quality) throws IOException {
         Nv21Frame f = last;
         if (f == null) throw new IOException("No frame available");
+
+        // Speculative fast path: the frame was already encoded on the
+        // IO thread at accept() time — the shot is just a file write.
+        final int normRot = ((rotationDegrees % 360) + 360) % 360;
+        final SpecJpeg sj = specJpeg;
+        if (sj != null && sj.frameId == frameIdOf(f)
+                && normRot == 0 && quality == SPEC_QUALITY) {
+            try (FileOutputStream fos = new FileOutputStream(outputPath)) {
+                fos.write(sj.jpeg);
+            }
+            return outputPath;
+        }
+
         if (f.nv21 == null) {
             // Direct-bus frame: pull a snapshot for encoding (one copy —
             // snapshots are rare compared to the stream path).
@@ -276,6 +352,8 @@ public final class LastFrameStore {
 
     /** Release all buffers and the libyuv workspace. Call when the camera closes. */
     public void close() {
+        jpegExec.shutdownNow();
+        specJpeg = null;
         synchronized (snapshotLock) {
             last = null;
             onFrameListener = null;

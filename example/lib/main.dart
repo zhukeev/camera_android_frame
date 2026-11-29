@@ -48,6 +48,7 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
     with WidgetsBindingObserver, TickerProviderStateMixin {
   CameraController? controller;
   XFile? imageFile;
+  bool _benchmarkRunning = false;
   bool enableAudio = true;
   double _minAvailableExposureOffset = 0.0;
   double _maxAvailableExposureOffset = 0.0;
@@ -636,8 +637,40 @@ class _CameraExampleHomeState extends State<CameraExampleHome>
     }
   }
 
+  Future<void> _runShotBenchmark() async {
+    const iters = 10;
+    final dir = await getTemporaryDirectory();
+    print('[shotbench] branch=${const String.fromEnvironment('BRANCH', defaultValue: 'dev')} '
+        'iters=$iters');
+    for (var i = 0; i < iters; i++) {
+      try {
+        final sw = Stopwatch()..start();
+        final frame = await controller!.capturePreviewFrame();
+        final pullUs = sw.elapsedMicroseconds;
+        sw.reset();
+        await controller!.saveAsJpeg(
+            frame, '${dir.path}/b$i.jpg', 90, 90);
+        final encUs = sw.elapsedMicroseconds;
+        sw.reset();
+        await controller!.capturePreviewFrameJpeg(
+            '${dir.path}/n$i.jpg', 0, 90);
+        final nativeUs = sw.elapsedMicroseconds;
+        print('[shotbench] pull=${pullUs}us encode=${encUs}us '
+            'nativeJpeg=${nativeUs}us ${frame.width}x${frame.height}');
+      } catch (e) {
+        print('[shotbench] iter $i failed: $e');
+      }
+    }
+    print('[shotbench] done');
+  }
+
   void onTakePictureButtonPressed() {
-    takePicture().then((XFile? file) {
+    if (_benchmarkRunning) return;
+    _benchmarkRunning = true;
+    _runShotBenchmark()
+        .then((_) => takePicture())
+        .whenComplete(() => _benchmarkRunning = false)
+        .then((XFile? file) {
       if (mounted) {
         setState(() {
           imageFile = file;
