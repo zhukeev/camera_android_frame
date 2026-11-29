@@ -3,6 +3,7 @@
 // found in the LICENSE file.
 
 import 'dart:async';
+import 'dart:ffi';
 import 'dart:math';
 import 'dart:typed_data';
 
@@ -11,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:stream_transform/stream_transform.dart';
 
+import 'frame_bus.dart';
 import 'messages.g.dart';
 import 'type_conversion.dart';
 import 'utils.dart';
@@ -71,6 +73,75 @@ class AndroidCamera extends CameraPlatform {
 
   // The stream for vending frames to platform interface clients.
   StreamController<CameraImageData>? _framesStreamController;
+
+  /// FFI reader over the Java-owned DirectFrameBus (hybrid path).
+  FrameBus? _frameBus;
+  bool _frameBusTried = false;
+
+  /// NativeCallable posting (seq, slot) straight into this isolate's
+  /// event loop — replaces the frameBytes channel when available.
+  NativeCallable<Void Function(Uint64, Int32)>? _framePostCallback;
+  bool _useNativeFrameCallback = false;
+
+  Future<FrameBus?> _ensureFrameBus() async {
+    if (_frameBusTried) return _frameBus;
+    _frameBusTried = true;
+    try {
+      final List<int> addrs = await _hostApi.getFrameBusAddresses();
+      _frameBus = FrameBus.attach(addrs);
+    } on Object {
+      _frameBus = null;
+    }
+    return _frameBus;
+  }
+
+  /// Invoked by the producer thread (via JNI) with each committed
+  /// (seq, slot). Runs on this isolate's event loop.
+  void _onNativeFrameSeq(int seq, int slot) {
+    final FrameBusView? view = _frameBus?.readSlot(slot, seq);
+    if (view != null) {
+      _framesStreamController?.add(
+        CameraImageData(
+          format: CameraImageFormat(ImageFormatGroup.nv21, raw: view.format),
+          height: view.height,
+          width: view.width,
+          planes: <CameraImagePlane>[
+            CameraImagePlane(
+              bytes: view.bytes,
+              bytesPerRow: view.width,
+              bytesPerPixel: 1,
+              width: view.width,
+              height: view.height,
+            ),
+          ],
+        ),
+      );
+    }
+    // Same backpressure ack the channel path uses.
+    try {
+      _hostApi.receivedFrameStreamData();
+    } on Object {
+      // Best-effort ack; dropping a frame is recoverable.
+    }
+  }
+
+  /// Registers a NativeCallable so the producer can post (seq, slot)
+  /// straight to this isolate — bypassing the frameBytes channel.
+  /// Falls back to the channel when the hybrid path is unavailable.
+  void _installFramePostCallback() {
+    _useNativeFrameCallback = false;
+    if (_frameBus == null) return;
+    try {
+      _framePostCallback ??=
+          NativeCallable<Void Function(Uint64, Int32)>.listener(
+              _onNativeFrameSeq);
+      _hostApi.setFramePostCallback(
+          _framePostCallback!.nativeFunction.address);
+      _useNativeFrameCallback = true;
+    } on Object {
+      _useNativeFrameCallback = false;
+    }
+  }
 
   @override
   Future<List<CameraDescription>> availableCameras() async {
@@ -247,8 +318,12 @@ class AndroidCamera extends CameraPlatform {
   Future<void> startListenFrames({
     void Function(CameraImageData image)? frameCallback,
   }) async {
+    await _ensureFrameBus();
+    _installFramePostCallback();
     await _hostApi.startListenFrames();
-    _startFramesStreamListener();
+    if (!_useNativeFrameCallback) {
+      _startFramesStreamListener();
+    }
     _installFramesStreamController();
     if (frameCallback != null) {
       _framesStreamController!.stream.listen(frameCallback);
@@ -257,6 +332,14 @@ class AndroidCamera extends CameraPlatform {
 
   @override
   Future<void> stopListenFrames() async {
+    if (_useNativeFrameCallback) {
+      try {
+        await _hostApi.setFramePostCallback(0);
+      } on Object {
+        // Camera may already be gone.
+      }
+      _useNativeFrameCallback = false;
+    }
     await _hostApi.stopListenFrames();
     _frameBytesChannel.setMessageHandler(null);
     await _framesStreamController?.close();
@@ -364,8 +447,12 @@ class AndroidCamera extends CameraPlatform {
   }
 
   Future<void> _startFramesStream() async {
+    await _ensureFrameBus();
+    _installFramePostCallback();
     await _hostApi.startListenFrames();
-    _startFramesStreamListener();
+    if (!_useNativeFrameCallback) {
+      _startFramesStreamListener();
+    }
   }
 
   void _startStreamListener() {
@@ -439,6 +526,14 @@ class AndroidCamera extends CameraPlatform {
   }
 
   FutureOr<void> _onFramesStreamCancel() async {
+    if (_useNativeFrameCallback) {
+      try {
+        await _hostApi.setFramePostCallback(0);
+      } on Object {
+        // Camera may already be gone.
+      }
+      _useNativeFrameCallback = false;
+    }
     await _hostApi.stopListenFrames();
     _frameBytesChannel.setMessageHandler(null);
     await _framesStreamController?.close();

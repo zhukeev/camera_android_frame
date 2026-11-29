@@ -173,6 +173,33 @@ class Camera
      * channel — one engine memcpy per frame, no C/FFI.
      */
     private final DirectFrameBus directFrameBus = new DirectFrameBus();
+
+    /** Slot base addresses handed to Dart for FFI reads (hybrid path). */
+    public java.util.List<Long> getFrameBusSlotAddresses() {
+        java.util.List<Long> out = new ArrayList<>(DirectFrameBus.CAPACITY);
+        for (int i = 0; i < DirectFrameBus.CAPACITY; i++) {
+            out.add(directFrameBus.slotAddress(i));
+        }
+        return out;
+    }
+
+    /**
+     * Registers a Dart NativeCallable pointer posted with each commit
+     * (hybrid path). 0 clears; falls back to the BinaryCodec channel.
+     */
+    public void setFramePostCallback(long address) {
+        if (address != 0L && io.flutter.plugins.camera.media.FrameBusJni.isLibraryLoaded) {
+            lastFrameStore.setNativeFramePoster((seq, slot) -> {
+                if (pendingFrameCallbacks.incrementAndGet() > MAX_PENDING_FRAME_CALLBACKS) {
+                    pendingFrameCallbacks.decrementAndGet();
+                    return; // Dart side is behind; drop this frame.
+                }
+                io.flutter.plugins.camera.media.FrameBusJni.nativePostFrame(address, seq, slot);
+            });
+        } else {
+            lastFrameStore.clearNativeFramePoster();
+        }
+    }
     final ImageStreamReaderUtils imageStreamReaderUtils = new ImageStreamReaderUtils();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LastFrameStore lastFrameStore = new LastFrameStore();

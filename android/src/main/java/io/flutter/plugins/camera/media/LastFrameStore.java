@@ -43,9 +43,11 @@ public final class LastFrameStore {
         final long tsNs;
         /** DirectFrameBus sequence when the frame lives in a direct slot (0 = Java heap). */
         final long busSeq;
-        Nv21Frame(byte[] b, int w, int h, long t) { this(b, w, h, t, 0); }
-        Nv21Frame(byte[] b, int w, int h, long t, long seq) {
-            nv21 = b; width = w; height = h; tsNs = t; busSeq = seq;
+        /** DirectFrameBus slot index backing this frame (-1 = Java heap). */
+        final int busSlot;
+        Nv21Frame(byte[] b, int w, int h, long t) { this(b, w, h, t, 0, -1); }
+        Nv21Frame(byte[] b, int w, int h, long t, long seq, int slot) {
+            nv21 = b; width = w; height = h; tsNs = t; busSeq = seq; busSlot = slot;
         }
     }
 
@@ -56,6 +58,20 @@ public final class LastFrameStore {
     public static interface DirectFrameSink {
         void onFrame(java.nio.ByteBuffer frame);
     }
+
+    /** Poster invoked with (seq, slot) for the NativeCallable hybrid path. */
+    public static interface NativeFramePoster {
+        void post(long seq, int slot);
+    }
+
+    /** Optional poster for the hybrid path; preferred over directSink when set. */
+    @Nullable private volatile NativeFramePoster nativePoster;
+
+    public void setNativeFramePoster(@Nullable NativeFramePoster poster) {
+        this.nativePoster = poster;
+    }
+
+    public void clearNativeFramePoster() { this.nativePoster = null; }
 
     /** Optional direct-buffer bus (see DirectFrameBus). Null = Java-heap path. */
     @Nullable private DirectFrameBus directBus;
@@ -144,7 +160,7 @@ public final class LastFrameStore {
                     dst.close();
                     long seq = bus.commit(slot, w, h, 1 /* nv21 */, now, nv21Size(w, h));
                     if (seq > 0) {
-                        last = new Nv21Frame(null, w, h, now, seq);
+                        last = new Nv21Frame(null, w, h, now, seq, slot);
                         published = true;
                     }
                 }
@@ -168,12 +184,23 @@ public final class LastFrameStore {
     }
 
     private void fireListener() {
-        // Direct-buffer fast path: hand the send-ready view to the
+        final Nv21Frame cur = last;
+        if (cur == null) return;
+        // Hybrid fast path: post (seq, slot) straight into Dart via
+        // NativeCallable — no channel at all; Dart reads the slot via
+        // FFI with seqlock validation.
+        final NativeFramePoster np = nativePoster;
+        if (np != null && cur.busSeq > 0) {
+            try { np.post(cur.busSeq, cur.busSlot); } catch (Throwable t) {
+                Log.w(TAG, "native frame poster failed", t);
+            }
+            return;
+        }
+        // Direct-buffer path: hand the send-ready view to the
         // BinaryCodec channel — one engine memcpy, no map marshal.
         final DirectFrameSink ds = directSink;
-        final Nv21Frame cur = last;
         final DirectFrameBus bus = directBus;
-        if (ds != null && cur != null && cur.busSeq > 0 && bus != null) {
+        if (ds != null && cur.busSeq > 0 && bus != null) {
             java.nio.ByteBuffer view = bus.sendView(cur.busSeq);
             if (view != null) {
                 try { ds.onFrame(view); } catch (Throwable t) {

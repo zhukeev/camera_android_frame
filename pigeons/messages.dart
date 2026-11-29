@@ -150,6 +150,17 @@ abstract class CameraApi {
     int quality,
   );
 
+  /// Base addresses of the DirectFrameBus slots for the hybrid FFI
+  /// path — read once at attach, indexed by the slot the producer
+  /// posts. Empty when the hybrid native library is unavailable.
+  List<int> getFrameBusAddresses();
+
+  /// Registers a Dart NativeCallable listener pointer that the
+  /// producer invokes with each committed (seq, slot) — replaces the
+  /// frameBytes channel with a direct native→Dart call. Pass 0 to
+  /// clear and fall back to the channel.
+  void setFramePostCallback(int address);
+
   /// Start listening for preview frames
   void startListenFrames();
 
