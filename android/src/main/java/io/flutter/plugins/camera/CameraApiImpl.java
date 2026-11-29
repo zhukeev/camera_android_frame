@@ -190,7 +190,12 @@ final class CameraApiImpl implements Messages.CameraApi {
     camera.takePicture(result);
   }
   @Override
-  public  void capturePreviewFrame(@NonNull Messages.Result<Map<String, Object>> result) {
+  public Long getFrameRingAddress() {
+    return camera.getFrameRingAddress();
+  }
+
+  @Override
+  public void capturePreviewFrame(@NonNull Messages.Result<Map<String, Object>> result) {
     requireCamera();
     camera.capturePreviewFrame(result);
   }

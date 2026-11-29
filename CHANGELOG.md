@@ -1,3 +1,23 @@
+## 0.10.27
+
+- Experimental zero-copy frame pipeline (opt-in, degrades to the
+  Java-heap path when the native library is absent):
+  - New `libframe_ring` C library (`android/src/main/cpp/`): a
+    fixed-capacity ring of direct ByteBuffers shared between the JNI
+    producer and a Dart FFI consumer. Camera frames are converted
+    YUV_420_888 → NV21 directly inside a ring slot by libyuv — no
+    Java-heap or platform-channel copies.
+  - `framesStream` events now carry `{nativeSeq, width, height}`;
+    `capturePreviewFrame`/`saveAsJpeg`/`capturePreviewFrameJpeg` read
+    or snapshot the payload in place via `frame_ring_copy`.
+  - Ring semantics: single producer/single consumer, in-use guards,
+    drop-oldest steal when no slot is free; `frame_ring_acquire(seq)`
+    for targeted reads, `frame_ring_copy` accepts read-held slots so
+    JPEG capture works while Dart holds the latest frame.
+  - `CameraApi.getFrameRingAddress` (Pigeon) hands the native ring
+    pointer to Dart; `FrameRing` (lib/src/frame_ring.dart) attaches
+    lazily and exposes acquire/release views.
+
 ## 0.10.26
 
 - Synced with upstream `camera_android` 0.10.13:

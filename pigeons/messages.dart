@@ -11,6 +11,7 @@ import 'package:pigeon/pigeon.dart';
     copyrightHeader: 'pigeons/copyright.txt',
   ),
 )
+
 /// Pigeon equivalent of [CameraLensDirection].
 enum PlatformCameraLensDirection { front, back, external }
 
@@ -149,6 +150,11 @@ abstract class CameraApi {
     int rotation,
     int quality,
   );
+
+  /// Native address of the shared zero-copy frame ring, or 0 when the
+  /// native ring library is unavailable. The Dart side attaches to the
+  /// same ring via FFI (see android/src/main/cpp/frame_ring.c).
+  int getFrameRingAddress();
 
   /// Start listening for preview frames
   void startListenFrames();

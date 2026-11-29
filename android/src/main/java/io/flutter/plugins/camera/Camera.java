@@ -44,6 +44,7 @@ import androidx.annotation.VisibleForTesting;
 import io.flutter.BuildConfig;
 import io.flutter.embedding.engine.systemchannels.PlatformChannel;
 import io.flutter.plugins.camera.media.ImageStreamReaderUtils;
+import io.flutter.plugins.camera.media.FrameRingJni;
 import io.flutter.plugins.camera.media.LastFrameStore;
 import io.flutter.plugins.camera.media.FastYuv;
 
@@ -168,6 +169,9 @@ class Camera
     final ImageStreamReaderUtils imageStreamReaderUtils = new ImageStreamReaderUtils();
     private final Handler mainHandler = new Handler(Looper.getMainLooper());
     private final LastFrameStore lastFrameStore = new LastFrameStore();
+
+    /** Optional native zero-copy frame ring; null when the library is absent. */
+    private final FrameRingJni frameRing = FrameRingJni.create();
 
     /**
      * Executor used for {@link SessionConfiguration} callbacks. Cached so session
@@ -329,6 +333,8 @@ class Camera
         captureTimeouts = new CaptureTimeoutsWrapper(3000, 3000);
         captureProps = new CameraCaptureProperties();
         cameraCaptureCallback = CameraCaptureCallback.create(this, captureTimeouts, captureProps);
+
+        lastFrameStore.setFrameRing(frameRing);
 
         startBackgroundThread();
     }
@@ -1847,9 +1853,20 @@ class Camera
         }
 
         lastFrameStore.close();
+        if (frameRing != null) {
+            frameRing.destroy();
+        }
         sessionCallbackExecutor.shutdown();
 
         stopBackgroundThread();
+    }
+
+    /**
+     * Native address of the shared frame ring, or 0 when unavailable.
+     * The Dart side attaches to the same ring via FFI.
+     */
+    public long getFrameRingAddress() {
+        return frameRing != null ? frameRing.liveAddress() : 0;
     }
 
     private void stopAndReleaseCamera() {

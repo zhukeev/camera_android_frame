@@ -10,6 +10,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 import 'package:stream_transform/stream_transform.dart';
 
+import 'frame_ring.dart';
 import 'messages.g.dart';
 import 'type_conversion.dart';
 import 'utils.dart';
@@ -69,6 +70,62 @@ class AndroidCamera extends CameraPlatform {
 
   // The stream for vending frames to platform interface clients.
   StreamController<CameraImageData>? _framesStreamController;
+
+  /// Zero-copy native ring (see frame_ring.c). Null when the native
+  /// library is unavailable; the platform-channel path then applies.
+  FrameRing? _frameRing;
+  bool _frameRingTried = false;
+
+  /// Slot currently held for the consumer. Released when the next
+  /// native frame is acquired or the stream is cancelled.
+  FrameRingView? _heldFrame;
+
+  Future<FrameRing?> _ensureFrameRing() async {
+    if (_frameRingTried) return _frameRing;
+    _frameRingTried = true;
+    try {
+      final int address = await _hostApi.getFrameRingAddress();
+      _frameRing = FrameRing.attach(address);
+    } on Object {
+      _frameRing = null;
+    }
+    return _frameRing;
+  }
+
+  /// Builds a [CameraImageData] whose single NV21 plane aliases the
+  /// native ring slot — zero copies across the FFI boundary.
+  CameraImageData? _nativeFrameImage(Map<dynamic, dynamic> map) {
+    final Object? seq = map['nativeSeq'];
+    final FrameRing? ring = _frameRing;
+    if (seq is! int || ring == null) return null;
+    final FrameRingView? view = ring.acquire(
+      seq,
+      map['width'] as int,
+      map['height'] as int,
+      (map['format'] as num).toInt(),
+    );
+    if (view == null) return null;
+    final FrameRingView? prev = _heldFrame;
+    _heldFrame = view;
+    if (prev != null) ring.release(prev);
+    return CameraImageData(
+      format: CameraImageFormat(ImageFormatGroup.nv21, raw: view.format),
+      height: view.height,
+      width: view.width,
+      planes: <CameraImagePlane>[
+        CameraImagePlane(
+          bytes: view.bytes,
+          bytesPerRow: view.width,
+          bytesPerPixel: 1,
+          width: view.width,
+          height: view.height,
+        ),
+      ],
+      lensAperture: (map['lensAperture'] as num?)?.toDouble(),
+      sensorExposureTime: (map['sensorExposureTime'] as num?)?.toInt(),
+      sensorSensitivity: (map['sensorSensitivity'] as num?)?.toDouble(),
+    );
+  }
 
   @override
   Future<List<CameraDescription>> availableCameras() async {
@@ -208,7 +265,13 @@ class AndroidCamera extends CameraPlatform {
   @override
   Future<CameraImageData> capturePreviewFrame() async {
     final imageData = await _hostApi.capturePreviewFrame();
-    return cameraImageFromPlatformData(imageData as Map<dynamic, dynamic>);
+    final map = imageData as Map<dynamic, dynamic>;
+    if (map['nativeSeq'] is int) {
+      await _ensureFrameRing();
+      final CameraImageData? native = _nativeFrameImage(map);
+      if (native != null) return native;
+    }
+    return cameraImageFromPlatformData(map);
   }
 
   @override
@@ -363,6 +426,7 @@ class AndroidCamera extends CameraPlatform {
   }
 
   Future<void> _startFramesStream() async {
+    await _ensureFrameRing();
     await _hostApi.startListenFrames();
     _startFramesStreamListener();
   }
@@ -392,8 +456,18 @@ class AndroidCamera extends CameraPlatform {
           } on PlatformException catch (e) {
             throw CameraException(e.code, e.message);
           }
+          final map = imageData as Map<dynamic, dynamic>;
+          if (map['nativeSeq'] is int) {
+            // Zero-copy event: the payload stays in the native ring and
+            // is read in place via FFI.
+            final CameraImageData? native = _nativeFrameImage(map);
+            if (native != null) {
+              _framesStreamController!.add(native);
+            }
+            return;
+          }
           _framesStreamController!.add(
-            cameraImageFromPlatformData(imageData as Map<dynamic, dynamic>),
+            cameraImageFromPlatformData(map),
           );
         });
   }
@@ -406,6 +480,9 @@ class AndroidCamera extends CameraPlatform {
   }
 
   FutureOr<void> _onFramesStreamCancel() async {
+    final FrameRingView? held = _heldFrame;
+    _heldFrame = null;
+    if (held != null) _frameRing?.release(held);
     await _hostApi.stopListenFrames();
     await _platformFramesStreamSubscription?.cancel();
     _platformFramesStreamSubscription = null;

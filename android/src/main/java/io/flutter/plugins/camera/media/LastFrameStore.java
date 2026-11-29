@@ -6,6 +6,7 @@ import android.graphics.YuvImage;
 import io.flutter.plugins.camera.types.CameraCaptureProperties;
 import android.media.Image;
 import android.util.Log;
+import io.github.crow_misia.libyuv.Nv21Buffer;
 
 import androidx.annotation.Nullable;
 
@@ -40,7 +41,12 @@ public final class LastFrameStore {
         final byte[] nv21;
         final int width, height;
         final long tsNs;
-        Nv21Frame(byte[] b, int w, int h, long t) { nv21 = b; width = w; height = h; tsNs = t; }
+        /** Native ring sequence when the frame lives in frame_ring (0 = Java heap). */
+        final long nativeSeq;
+        Nv21Frame(byte[] b, int w, int h, long t) { this(b, w, h, t, 0); }
+        Nv21Frame(byte[] b, int w, int h, long t, long seq) {
+            nv21 = b; width = w; height = h; tsNs = t; nativeSeq = seq;
+        }
     }
 
     // Latest frame published for cross-thread reads
@@ -62,6 +68,14 @@ public final class LastFrameStore {
         }
         lastAcceptTsNs = 0L;
     }
+
+    /** Optional native zero-copy ring (see frame_ring.c). Null = Java path. */
+    @Nullable private FrameRingJni frameRing;
+
+    /** Enables the native ring; frames stop touching the Java heap entirely. */
+    public void setFrameRing(@Nullable FrameRingJni ring) { this.frameRing = ring; }
+
+    @Nullable public FrameRingJni getFrameRing() { return frameRing; }
 
     // Optional listener for streaming
     @Nullable private volatile OnFrameListener onFrameListener;
@@ -106,23 +120,34 @@ public final class LastFrameStore {
                 // The write into the ring slot must be serialized with readers
                 // copying a previously published slot (writeJpeg /
                 // getPreviewFrameMap), otherwise they can read torn data.
-                byte[] buf = ensureRingBuf(w, h);
-                Nv21Result res = ws.imageToNv21(image, buf);
-                last = new Nv21Frame(res.getData(), res.getWidth(), res.getHeight(), now);
-                ringIdx = (ringIdx + 1) % RING;
+                final FrameRingJni fr = frameRing;
+                boolean published = false;
+                if (fr != null) {
+                    // Zero-copy path: NV21 lands directly in a native ring
+                    // slot — no Java-heap copy at all.
+                    FrameRingJni.AcquiredSlot slot = fr.acquireWriteBuffer();
+                    if (slot != null) {
+                        Nv21Buffer dst = Nv21Buffer.Factory.wrap(slot.buffer, w, h);
+                        ws.imageToNv21Into(image, dst);
+                        dst.close();
+                        long seq = fr.commitSlot(
+                                slot, w, h, now, nv21Size(w, h));
+                        if (seq > 0) {
+                            last = new Nv21Frame(null, w, h, now, seq);
+                            published = true;
+                        }
+                    }
+                }
+                if (!published) {
+                    byte[] buf = ensureRingBuf(w, h);
+                    Nv21Result res = ws.imageToNv21(image, buf);
+                    last = new Nv21Frame(res.getData(), res.getWidth(), res.getHeight(), now);
+                    ringIdx = (ringIdx + 1) % RING;
+                }
                 lastAcceptTsNs = now;
             }
 
-            // Fire listener (same thread). Keep it lightweight.
-            final OnFrameListener l = onFrameListener;
-            if (l != null) {
-                Map<String, Object> map = getPreviewFrameMap(copyBytesForCallback);
-                if (map != null) {
-                    try { l.onFrame(map); } catch (Throwable t) {
-                        Log.w(TAG, "onFrame listener failed", t);
-                    }
-                }
-            }
+            fireListener();
             return true;
         } catch (Throwable t) {
             Log.e(TAG, "accept failed", t);
@@ -132,10 +157,33 @@ public final class LastFrameStore {
         }
     }
 
+    private void fireListener() {
+        // Fire listener (same thread). Keep it lightweight.
+        final OnFrameListener l = onFrameListener;
+        if (l != null) {
+            Map<String, Object> map = getPreviewFrameMap(copyBytesForCallback);
+            if (map != null) {
+                try { l.onFrame(map); } catch (Throwable t) {
+                    Log.w(TAG, "onFrame listener failed", t);
+                }
+            }
+        }
+    }
+
     /** Save latest NV21 frame as JPEG without EXIF (rotation applied via pixels). */
     public String writeJpeg(String outputPath, int rotationDegrees, int quality) throws IOException {
         Nv21Frame f = last;
-        if (f == null || f.nv21 == null) throw new IOException("No frame available");
+        if (f == null) throw new IOException("No frame available");
+        byte[] nv21 = f.nv21;
+        if (nv21 == null) {
+            // Native ring frame: pull a snapshot for encoding (one copy —
+            // snapshots are rare compared to the stream path).
+            final FrameRingJni fr = frameRing;
+            nv21 = fr == null ? null : fr.snapshot(f.nativeSeq);
+            if (nv21 == null) throw new IOException("Frame was overwritten");
+            f = new Nv21Frame(nv21, f.width, f.height, f.tsNs);
+        }
+        if (f.nv21 == null) throw new IOException("No frame available");
 
         final byte[] src;
         final int w = f.width, h = f.height;
@@ -174,7 +222,7 @@ public final class LastFrameStore {
     }
 
     /** Whether there is a frame available. */
-    public boolean hasFrame() { return last != null && last.nv21 != null; }
+    public boolean hasFrame() { return last != null && (last.nv21 != null || last.nativeSeq > 0); }
 
     /** Release all buffers and the libyuv workspace. Call when the camera closes. */
     public void close() {
@@ -193,7 +241,22 @@ public final class LastFrameStore {
     @Nullable
     public Map<String, Object> getPreviewFrameMap(boolean copyBytes) {
         Nv21Frame cur = last;
-        if (cur == null || cur.nv21 == null) return null;
+        if (cur == null) return null;
+
+        if (cur.nativeSeq > 0) {
+            // Native ring frame: light event — the Dart side reads the
+            // payload in place via FFI, so no plane bytes travel here.
+            Map<String, Object> out = new HashMap<>(8);
+            out.put("format", ImageFormat.NV21);
+            out.put("width", cur.width);
+            out.put("height", cur.height);
+            out.put("nativeSeq", cur.nativeSeq);
+            out.put("lensAperture", null);
+            out.put("sensorExposureTime", null);
+            out.put("sensorSensitivity", null);
+            return out;
+        }
+        if (cur.nv21 == null) return null;
 
         byte[] data;
         if (copyBytes) {

@@ -42,6 +42,23 @@ fun imageToNv21(image: Image, reuse: ByteArray? = null): Nv21Result {
 }
 
 /**
+ * Image(YUV_420_888) -> I420 -> NV21 written directly into [dst].
+ *
+ * Used by the zero-copy frame ring: [dst] wraps a native (direct)
+ * ByteBuffer slot, so the NV21 payload never touches the Java heap.
+ * Returns the frame's (width, height).
+ */
+fun imageToNv21Into(image: Image, dst: Nv21Buffer): Pair<Int, Int> {
+    require(image.format == ImageFormat.YUV_420_888) { "Image must be YUV_420_888" }
+    val i420 = imageToI420(image)
+    val w = i420.width
+    val h = i420.height
+    i420.convertTo(dst)
+    i420.close()
+    return w to h
+}
+
+/**
  * Manual conversion YUV_420_888 -> I420Buffer without extension helpers.
  * Handles arbitrary rowStride / pixelStride and pads tail bytes when needed.
  */
